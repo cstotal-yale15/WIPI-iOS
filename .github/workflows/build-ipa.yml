@@ -4,9 +4,22 @@ on:
   push:
     branches: [main, master]
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "build = IPA / probe = test all macOS runner allocations"
+        type: choice
+        options: [build, probe]
+        default: build
+        required: true
+      runner:
+        description: "Runner for IPA build (ignored in probe mode)"
+        type: choice
+        options: [macos-15, macos-26, macos-26-intel, macos-15-intel, xcode-27]
+        default: macos-15
+        required: true
 
 concurrency:
-  group: wipi-ipa-${{ github.ref }}
+  group: wipi-ipa-${{ github.ref }}-${{ inputs.mode || 'build' }}
   cancel-in-progress: true
 
 permissions:
@@ -14,7 +27,8 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.mode != 'probe' }}
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 60
     steps:
       - name: Checkout source
@@ -87,7 +101,7 @@ jobs:
           if [ "$RUST_LIB_CACHE_HIT" = "true" ] && [ -s "$LIB" ] && xcrun lipo -verify_arch arm64 "$LIB"; then
             echo "Rust static library cache HIT; skipping Rust compilation"
             # Only this ephemeral runner's script is changed, not the repository.
-            printf '%s\\n' '#!/bin/sh' 'set -e' 'test -s "$SRCROOT/../rust/target/aarch64-apple-ios/release-ios/libwipi_ios.a"' 'echo "Reusing cached Rust static library"' > build_rust.sh
+            printf '%s\n' '#!/bin/sh' 'set -e' 'test -s "$SRCROOT/../rust/target/aarch64-apple-ios/release-ios/libwipi_ios.a"' 'echo "Reusing cached Rust static library"' > build_rust.sh
           else
             echo "Rust static library cache MISS; compiling normally"
           fi
@@ -150,3 +164,30 @@ jobs:
           name: WipiEmulator-BuildLog
           path: ${{ runner.temp }}/wipi-build.log
           if-no-files-found: ignore
+
+  probe:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'probe' }}
+    name: Runner probe (${{ matrix.label }})
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        label: [macos-15, macos-26, macos-26-intel, macos-15-intel, xcode-27]
+    runs-on: ${{ matrix.label }}
+    timeout-minutes: 5
+    steps:
+      - name: Confirm runner allocation
+        run: |
+          echo "RUNNER_ALLOCATED"
+          echo "Requested: ${{ matrix.label }}"
+          echo "Runner: $RUNNER_NAME / $RUNNER_OS / $RUNNER_ARCH"
+          date -u
+          sw_vers
+          uname -m
+      - name: Check Xcode and iOS SDK
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          echo "IOS_TOOLCHAIN_OK"

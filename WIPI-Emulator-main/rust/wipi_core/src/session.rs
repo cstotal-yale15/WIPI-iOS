@@ -278,6 +278,23 @@ pub fn guarded_patch(address: u32, width: usize, expected: u32, replacement: u32
     }).unwrap_or(false)
 }
 
+// The dedicated cheat screen is available only while the game is paused.
+pub fn tycoon3_read(field: u32) -> Option<crate::tycoon3::Snapshot> {
+    if !SESSION.lock().unwrap().as_ref()?.paused.load(Ordering::SeqCst) { return None; }
+    with_cheats(move |_, target| match target {
+        Target::Memory(memory) => crate::tycoon3::read(memory, field),
+        Target::Heap(_) => None,
+    }).flatten()
+}
+pub fn tycoon3_apply(field: u32, index: i32, expected: crate::tycoon3::Snapshot, replacement: u32) -> u32 {
+    let paused = SESSION.lock().unwrap().as_ref().is_some_and(|s| s.paused.load(Ordering::SeqCst));
+    if !paused { return 0; }
+    with_cheats(move |_, target| match target {
+        Target::Memory(memory) => crate::tycoon3::apply(memory, field, index, expected, replacement),
+        Target::Heap(_) => 0,
+    }).unwrap_or(0)
+}
+
 pub fn watch_start(address: u32, width: u8) -> bool {
     with_cheats(move |cheats, target| match target {
         Target::Memory(memory) => cheats.watch.start(memory, wie_backend::WatchSpec { address, width }),

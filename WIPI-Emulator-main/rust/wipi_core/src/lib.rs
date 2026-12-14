@@ -4,6 +4,7 @@
 pub mod cheat;
 mod minigame;
 mod watch;
+pub mod tycoon3;
 pub mod platform;
 pub mod session;
 

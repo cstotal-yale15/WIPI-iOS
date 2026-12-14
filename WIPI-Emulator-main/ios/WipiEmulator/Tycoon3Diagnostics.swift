@@ -51,7 +51,7 @@ struct Tycoon3Diagnostics: View {
             }
             .disabled(working)
             Section("게임 전용 치트") {
-                Text("소지금·명성·신뢰·직원 치트: 게임에서 저장 후 종료 → 라이브러리의 게임 아이콘 길게 누르기 → 짜요3 세이브 치트")
+                Text("실시간 수정: 일시정지 → 치트 → 짜요3 인게임 치트. 저장 파일 수정: 게임에서 저장 후 종료 → 라이브러리의 게임 아이콘 길게 누르기 → 짜요3 세이브 치트")
                     .font(.footnote)
                 if profile.patches.isEmpty { Text("미니게임 스킵 / 자동 성공: 분석 대기 (미확정 주소는 적용하지 않음)") }
                 ForEach(profile.patches) { patch in

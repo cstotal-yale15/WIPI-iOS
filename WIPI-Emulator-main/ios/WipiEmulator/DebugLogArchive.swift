@@ -24,7 +24,8 @@ enum DebugLogArchive {
         (name.hasPrefix("Tycoon3_Stage") && name.hasSuffix(".csv")) ||
         (name.hasPrefix("WIPI_Graphics_") && name.hasSuffix(".txt")) ||
         (name.hasPrefix("Watch_") && name.hasSuffix(".json")) ||
-        (name.hasPrefix("SavedCheats_") && name.hasSuffix(".json"))
+        (name.hasPrefix("SavedCheats_") && name.hasSuffix(".json")) ||
+        (name.hasPrefix("Tycoon3_Live_") && name.hasSuffix(".json"))
     }
 
     static func savedFiles(in directory: URL = directory) throws -> [URL] {

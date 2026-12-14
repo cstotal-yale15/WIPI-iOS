@@ -35,6 +35,25 @@ pub extern "C" fn wipi_guarded_patch(address: u32, width: u8, expected: u32, rep
     session::guarded_patch(address, width as usize, expected, replacement)
 }
 
+/// # Safety
+/// out_values must point to count writable u32 values; out_address must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wipi_tycoon3_read(field: u32, out_address: *mut u32, out_values: *mut u32, count: usize) -> bool {
+    if out_address.is_null() || out_values.is_null() || wipi_core::tycoon3::count(field) != Some(count) { return false; }
+    let Some(snapshot) = session::tycoon3_read(field) else { return false; };
+    if snapshot.values.len() != count { return false; }
+    unsafe { *out_address = snapshot.address; std::ptr::copy_nonoverlapping(snapshot.values.as_ptr(), out_values, count); }
+    true
+}
+/// # Safety
+/// expected_values must point to count readable u32 values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wipi_tycoon3_apply(field: u32, index: i32, address: u32, expected_values: *const u32, count: usize, replacement: u32) -> u32 {
+    if expected_values.is_null() || wipi_core::tycoon3::count(field) != Some(count) { return 0; }
+    let values = unsafe { std::slice::from_raw_parts(expected_values, count) }.to_vec();
+    session::tycoon3_apply(field, index, wipi_core::tycoon3::Snapshot { address, values }, replacement)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn wipi_watch_start(address: u32, width: u8) -> bool { session::watch_start(address, width) }
 #[unsafe(no_mangle)]

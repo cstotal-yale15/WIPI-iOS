@@ -138,7 +138,7 @@ struct EmulatorScreenView: View {
             Button("action_ok") { answerText(textEntry) }
         }
         .sheet(isPresented: $showCheats) {
-            CheatView(model: cheats)
+            CheatView(model: cheats, tycoon3Profile: tycoon3Profile)
         }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true // 게임 중 화면 자동잠금 방지

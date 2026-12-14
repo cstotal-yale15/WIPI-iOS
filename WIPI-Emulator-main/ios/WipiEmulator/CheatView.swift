@@ -333,6 +333,7 @@ final class CheatModel: ObservableObject {
 
 struct CheatView: View {
     @ObservedObject var model: CheatModel
+    var tycoon3Profile: Tycoon3Profile? = nil
 
     @State private var valueText = ""
     /// 0 = 자동 (값이 들어가는 모든 폭)
@@ -370,6 +371,13 @@ struct CheatView: View {
 
     private var form: some View {
         Form {
+            if tycoon3Profile != nil {
+                Section("게임 전용 치트") {
+                    NavigationLink("짜요3 인게임 치트") { Tycoon3LiveCheatView() }
+                        .disabled(model.busy || model.watching != nil || model.saved.contains(where: { $0.frozen }))
+                    Text("기존 메모리 추적 및 값 고정을 중지한 뒤 사용하세요.").font(.footnote)
+                }
+            }
             Section {
                 TextField("cheat_value", text: $valueText)
                     .keyboardType(.numbersAndPunctuation)

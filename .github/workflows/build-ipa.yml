@@ -22,24 +22,75 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install build tools
+      - name: Prepare Rust and toolchain fingerprint
+        id: toolchain
         run: |
           set -euo pipefail
-          xcodebuild -version
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustup target add aarch64-apple-ios
-          if ! command -v xcodegen >/dev/null; then
-            brew install xcodegen
-          fi
+          xcodebuild -version
           rustc --version
+          fingerprint="$({ rustc -vV; cargo -V; xcodebuild -version; xcrun --sdk iphoneos --show-sdk-version; uname -m; } | shasum -a 256 | cut -d ' ' -f 1)"
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+
+      - name: Install XcodeGen (prefer official prebuilt binary)
+        run: |
+          set -euo pipefail
+          if command -v xcodegen >/dev/null; then
+            xcodegen --version
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/xcodegen-prebuilt"
+          archive="$RUNNER_TEMP/xcodegen.zip"
+          if curl -fsSL --retry 2 --connect-timeout 15 \
+              https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip -o "$archive" \
+              && echo "ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53  $archive" | shasum -a 256 -c - \
+              && unzip -q "$archive" -d "$RUNNER_TEMP/xcodegen-prebuilt"; then
+            binary="$(find "$RUNNER_TEMP/xcodegen-prebuilt" -type f -name xcodegen | sed -n '1p')"
+            if [ -n "$binary" ] && chmod +x "$binary" && "$binary" --version; then
+              dirname "$binary" >> "$GITHUB_PATH"
+              exit 0
+            fi
+          fi
+          echo "::warning::Prebuilt XcodeGen unavailable; using Homebrew fallback."
+          brew install xcodegen
           xcodegen --version
+
+      - name: Restore Rust static library (exact source and toolchain only)
+        id: rustlib
+        uses: actions/cache/restore@v4
+        with:
+          path: WIPI-Emulator-main/rust/target/aarch64-apple-ios/release-ios/libwipi_ios.a
+          key: wipi-ios-lib-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.fingerprint }}-${{ hashFiles('wie/**', 'WIPI-Emulator-main/rust/**', 'WIPI-Emulator-main/ios/build_rust.sh', 'WIPI-Emulator-main/ios/project.yml') }}
+
+      - name: Cache Cargo downloads
+        if: steps.rustlib.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: wipi-cargo-download-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('WIPI-Emulator-main/rust/Cargo.lock', 'wie/Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: |
+            wipi-cargo-download-v1-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Generate Xcode project and build device app
         working-directory: WIPI-Emulator-main/ios
+        env:
+          RUST_LIB_CACHE_HIT: ${{ steps.rustlib.outputs.cache-hit }}
         run: |
           set -euo pipefail
           test -f ../../wie/wie-wipi-c/Cargo.toml
+          LIB="../rust/target/aarch64-apple-ios/release-ios/libwipi_ios.a"
+          if [ "$RUST_LIB_CACHE_HIT" = "true" ] && [ -s "$LIB" ] && xcrun lipo -verify_arch arm64 "$LIB"; then
+            echo "Rust static library cache HIT; skipping Rust compilation"
+            # Only this ephemeral runner's script is changed, not the repository.
+            printf '%s\\n' '#!/bin/sh' 'set -e' 'test -s "$SRCROOT/../rust/target/aarch64-apple-ios/release-ios/libwipi_ios.a"' 'echo "Reusing cached Rust static library"' > build_rust.sh
+          else
+            echo "Rust static library cache MISS; compiling normally"
+          fi
           chmod +x build_rust.sh
           xcodegen generate
           xcodebuild \
@@ -57,6 +108,13 @@ jobs:
             PRODUCT_BUNDLE_IDENTIFIER=com.local.wipi.tycoon3 \
             ENABLE_USER_SCRIPT_SANDBOXING=NO \
             build 2>&1 | tee "$RUNNER_TEMP/wipi-build.log"
+
+      - name: Save Rust static library for subsequent builds
+        if: steps.rustlib.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: WIPI-Emulator-main/rust/target/aarch64-apple-ios/release-ios/libwipi_ios.a
+          key: ${{ steps.rustlib.outputs.cache-primary-key }}
 
       - name: Package unsigned IPA
         run: |

@@ -22,7 +22,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.parkjeongseop.wipi
         SWIFT_OBJC_BRIDGING_HEADER: WipiEmulator/BridgingHeader.h
         HEADER_SEARCH_PATHS: $(SRCROOT)/../rust/wipi_ios/include
-        OTHER_LDFLAGS: -lwipi_ios -framework AudioToolbox -framework CoreAudio -framework CoreHaptics
+        OTHER_LDFLAGS: -lwipi_ios -lz -framework AudioToolbox -framework CoreAudio -framework CoreHaptics
         "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": $(SRCROOT)/../rust/target/aarch64-apple-ios-sim/release-ios
         "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": $(SRCROOT)/../rust/target/aarch64-apple-ios/release-ios
         TARGETED_DEVICE_FAMILY: "1,2"    # iPhone + iPad

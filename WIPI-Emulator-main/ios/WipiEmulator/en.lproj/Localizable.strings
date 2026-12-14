@@ -119,7 +119,7 @@
 "graphics_log_header" = "Graphics diagnostics";
 "graphics_log_enable" = "Record graphics log";
 "graphics_log_mark" = "Mark visual corruption";
-"graphics_log_export" = "Save log file";
+"graphics_log_export" = "Save current log record";
 "graphics_log_share" = "Share log file";
 "graphics_log_footer" = "Records the latest 4 MB. Enable, reproduce the issue, mark it, then save and share. Recording may slow gameplay. Re-enabling clears the buffer.";
 "graphics_log_error" = "Could not configure or save log";

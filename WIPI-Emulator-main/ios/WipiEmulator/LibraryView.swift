@@ -11,6 +11,7 @@ struct LibraryView: View {
 
     @State private var showPicker = false
     @State private var showSettings = false
+    @State private var saveCheatGame: GameEntry?
     @State private var importError: String?
 
     private let columns = [GridItem(.adaptive(minimum: 100), spacing: 16)]
@@ -35,6 +36,7 @@ struct LibraryView: View {
                 }
             }
             .sheet(isPresented: $showSettings) { SettingsView() }
+            .sheet(item: $saveCheatGame) { game in Tycoon3SaveEditor(game: game) }
             .fileImporter(
                 isPresented: $showPicker,
                 allowedContentTypes: [.zip, UTType(filenameExtension: "jar") ?? .data],
@@ -55,6 +57,11 @@ struct LibraryView: View {
                     GameCell(game: game)
                         .onTapGesture { onPlay(game) }
                         .contextMenu {
+                            if Tycoon3Profile.match(game.gameData) != nil {
+                                Button { saveCheatGame = game } label: {
+                                    Label("짜요3 세이브 치트", systemImage: "slider.horizontal.3")
+                                }
+                            }
                             // 240×320이 아닌 화면을 선언한 게임만: 화면 크기 설정
                             if game.declaredScreen != 0 {
                                 Picker("screen_size", selection: Binding(

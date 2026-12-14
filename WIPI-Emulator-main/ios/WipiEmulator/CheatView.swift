@@ -206,9 +206,11 @@ final class CheatModel: ObservableObject {
         core({ () -> URL? in
             do {
                 let url = try Self.debugFolder().appendingPathComponent("Watch_\(UUID().uuidString).json")
-                guard wipi_watch_export(url.path) else { return nil }
+                let temporary = url.deletingLastPathComponent().appendingPathComponent(".capture_\(UUID().uuidString)")
+                defer { try? FileManager.default.removeItem(at: temporary) }
+                guard wipi_watch_export(temporary.path) else { return nil }
                 // Attach the saved cheat label and desired value, without publishing any data.
-                var object = (try JSONSerialization.jsonObject(with: Data(contentsOf: url))) as? [String: Any] ?? [:]
+                var object = (try JSONSerialization.jsonObject(with: Data(contentsOf: temporary))) as? [String: Any] ?? [:]
                 object["cheat_name"] = cheat.name
                 object["desired_value"] = cheat.value
                 object["saved_address"] = cheat.address
@@ -451,8 +453,7 @@ struct CheatView: View {
                 }
                 Button("현재 값 새로고침") { model.refresh() }.disabled(model.busy)
                 Button("저장 치트 목록 JSON 저장") { model.exportCheats() }.disabled(model.saved.isEmpty || model.busy)
-                if let url = model.reportFile { ShareLink(item: url) { Text("추적 로그 공유") } }
-                if let url = model.cheatFile { ShareLink(item: url) { Text("치트 목록 공유") } }
+                DebugLogArchiveControls().disabled(model.busy)
                 if !model.diagnosticMessage.isEmpty { Text(model.diagnosticMessage).font(.footnote) }
                 Text("고정 주소 치트는 게임 재실행 후 실제 값이 맞는지 확인하세요.").font(.footnote)
                 Text("추적 중에는 인터프리터로 전환되어 느려질 수 있습니다. 로그는 기기에만 저장되며 공개 저장소에 업로드하지 마세요.").font(.footnote)

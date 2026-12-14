@@ -24,3 +24,14 @@ dist/
 
 Watch_*.json
 SavedCheats_*.json
+
+# Diagnostic archives and raw captures
+WIPI_LogExports/
+WIPI_Graphics_*.txt
+
+# User-owned save data and backups
+zzayo3save
+zzayo31
+zzayo31(*)
+SaveCheatBackups/
+*.bak

@@ -119,7 +119,7 @@
 "graphics_log_header" = "그래픽 디버깅 로그";
 "graphics_log_enable" = "그래픽 로그 기록";
 "graphics_log_mark" = "깨짐 발생 표시";
-"graphics_log_export" = "로그 파일 저장";
+"graphics_log_export" = "현재 로그 기록 저장";
 "graphics_log_share" = "로그 파일 공유";
 "graphics_log_footer" = "최근 4MB를 기록합니다. 켠 뒤 오류를 재현하고 발생 표시를 누른 다음 저장·공유하세요. 기록 중 성능이 떨어질 수 있습니다. 다시 켜면 기존 기록이 초기화됩니다.";
 "graphics_log_error" = "로그 설정 또는 저장 실패";

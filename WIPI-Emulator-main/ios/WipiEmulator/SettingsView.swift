@@ -41,7 +41,8 @@ struct SettingsView: View {
     @AppStorage(SettingsKey.gameSpeed) private var gameSpeed = 100
 
     @AppStorage("graphicsDebugLog") private var graphicsDebugLog = false
-    @State private var logURL: URL?
+    @State private var logSaved = false
+    @State private var logSaving = false
     @State private var logError = false
     @Environment(\.dismiss) private var dismiss
 
@@ -136,15 +137,25 @@ struct SettingsView: View {
                         .onChange(of: graphicsDebugLog) { enabled in
                             if !WipiCore.setGraphicsLog(enabled) { logError = true; graphicsDebugLog = false }
                             if !enabled { UserDefaults.standard.set(false, forKey: "tycoon3TraceActive") }
-                            if enabled { logURL = nil }
+                            if enabled { logSaved = false }
                         }
                     Button("graphics_log_mark") { WipiCore.markGraphicsLog() }
                         .disabled(!graphicsDebugLog)
                     Button("graphics_log_export") {
-                        do { logURL = try WipiCore.exportGraphicsLog() }
-                        catch { logError = true }
-                    }
-                    if let logURL { ShareLink(item: logURL) { Label("graphics_log_share", systemImage: "square.and.arrow.up") } }
+                        logSaving = true
+                        logSaved = false
+                        DispatchQueue.global(qos: .userInitiated).async {
+                            let ok = (try? WipiCore.exportGraphicsLog()) != nil
+                            DispatchQueue.main.async {
+                                logSaving = false
+                                logSaved = ok
+                                logError = !ok
+                            }
+                        }
+                    }.disabled(logSaving)
+                    if logSaving { ProgressView() }
+                    if logSaved { Text("로그 기록 저장 완료").font(.footnote) }
+                    DebugLogArchiveControls().disabled(logSaving)
                 } header: {
                     Text("graphics_log_header")
                 } footer: {

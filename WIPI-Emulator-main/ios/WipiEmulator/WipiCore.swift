@@ -18,11 +18,13 @@ enum WipiCore {
     static func setGraphicsLog(_ enabled: Bool) -> Bool { wipi_graphics_log_enable(enabled) }
     static func markGraphicsLog() { wipi_graphics_log_mark() }
     static func exportGraphicsLog() throws -> URL {
-        let directory = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-            .appendingPathComponent("DebugLogs", isDirectory: true)
+        let directory = DebugLogArchive.directory
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let url = directory.appendingPathComponent("WIPI_Graphics_\(Int(Date().timeIntervalSince1970))_\(UUID().uuidString.prefix(8)).txt")
-        guard wipi_graphics_log_export(url.path) else { throw CocoaError(.fileWriteUnknown) }
+        let temporary = directory.appendingPathComponent(".capture_\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        guard wipi_graphics_log_export(temporary.path) else { throw CocoaError(.fileWriteUnknown) }
+        try FileManager.default.moveItem(at: temporary, to: url)
         return url
     }
 

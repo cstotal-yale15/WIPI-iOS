@@ -20,7 +20,7 @@ on:
 
 concurrency:
   group: wipi-ipa-${{ github.ref }}-${{ inputs.mode || 'build' }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: write

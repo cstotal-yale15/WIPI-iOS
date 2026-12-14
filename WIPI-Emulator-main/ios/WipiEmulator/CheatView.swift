@@ -18,13 +18,16 @@ struct SavedCheat: Codable, Identifiable {
     let address: UInt32
     let width: Int
     var value: UInt32
+    // Optional static root + signed offset. Old saved cheats decode with nil.
+    var pointerRoot: UInt32? = nil
+    var pointerOffset: Int32? = nil
     /// 고정 여부는 저장하지 않는다 — 주소는 실행마다 달라질 수 있어 다음 실행에선 꺼진 채로 불러온다
     var frozen = false
 
     var id: UInt32 { address }
 
     private enum CodingKeys: String, CodingKey {
-        case name, address, width, value
+        case name, address, width, value, pointerRoot, pointerOffset
     }
 }
 
@@ -75,6 +78,12 @@ final class CheatModel: ObservableObject {
     @Published private(set) var current: [UInt32: UInt32] = [:]
     @Published private(set) var manualAddressError = false
 
+    @Published private(set) var resolvedAddresses: [UInt32: UInt32] = [:]
+    @Published private(set) var watching: SavedCheat?
+    @Published private(set) var reportFile: URL?
+    @Published private(set) var cheatFile: URL?
+    @Published private(set) var diagnosticMessage = ""
+
     private let storageKey: String
 
     // 코어 호출은 에뮬레이터 스레드의 응답을 기다리므로 백그라운드에서, 요청 순서대로 하나씩
@@ -117,14 +126,113 @@ final class CheatModel: ObservableObject {
         core({
             let found = hasSearch ? WipiCore.cheatResults(limit: Self.resultLimit) : []
             var current: [UInt32: UInt32] = [:]
+            var resolved: [UInt32: UInt32] = [:]
             for cheat in saved {
-                current[cheat.address] = WipiCore.cheatRead(address: cheat.address, width: cheat.width)
+                if let (address, value) = Self.readSaved(cheat) {
+                    current[cheat.address] = value
+                    resolved[cheat.address] = address
+                }
             }
-            return (found, current)
-        }) { found, current in
+            return (found, current, resolved)
+        }) { found, current, resolved in
             if hasSearch { self.results = found }
             self.current = current
+            self.resolvedAddresses = resolved
         }
+    }
+
+    private static func readSaved(_ cheat: SavedCheat) -> (UInt32, UInt32)? {
+        if let root = cheat.pointerRoot, let offset = cheat.pointerOffset {
+            var address: UInt32 = 0, value: UInt32 = 0
+            guard wipi_pointer_read(root, offset, UInt8(cheat.width), &address, &value) else { return nil }
+            return (address, value)
+        }
+        guard let value = WipiCore.cheatRead(address: cheat.address, width: cheat.width) else { return nil }
+        return (cheat.address, value)
+    }
+
+    func registerPointer(_ cheat: SavedCheat, root: UInt32, offset: Int32) {
+        guard !busy, !cheat.frozen else { return }
+        busy = true
+        var candidate = cheat
+        candidate.pointerRoot = root
+        candidate.pointerOffset = offset
+        let proposed = candidate
+        let expectedAddress = resolvedAddresses[cheat.address] ?? cheat.address
+        core({ Self.readSaved(proposed) }) { result in
+            self.busy = false
+            guard let (address, value) = result, address == expectedAddress else {
+                self.diagnosticMessage = "포인터 등록 실패: 현재 확인된 대상 주소와 일치하지 않습니다."
+                return
+            }
+            self.update(cheat.address) { $0.pointerRoot = root; $0.pointerOffset = offset }
+            self.current[cheat.address] = value
+            self.resolvedAddresses[cheat.address] = address
+            self.diagnosticMessage = "포인터 등록 완료. 재실행 후 현재 값이 맞는지 확인하세요."
+        }
+    }
+
+    func clearPointer(_ cheat: SavedCheat) {
+        guard !busy, watching == nil else { return }
+        update(cheat.address) { $0.pointerRoot = nil; $0.pointerOffset = nil }
+        current.removeValue(forKey: cheat.address)
+        resolvedAddresses.removeValue(forKey: cheat.address)
+        refresh()
+        diagnosticMessage = "포인터 등록 해제. 원래 고정 주소가 현재 게임 값과 맞는지 다시 확인하세요."
+    }
+
+    func startWatch(_ cheat: SavedCheat) {
+        guard !busy, watching == nil, !cheat.frozen else { return }
+        busy = true
+        core({
+            guard let (address, _) = Self.readSaved(cheat) else { return false }
+            return wipi_watch_start(address, UInt8(cheat.width))
+        }) { ok in
+            self.busy = false
+            if ok { self.watching = cheat; self.reportFile = nil }
+            self.diagnosticMessage = ok ? "추적 시작. 게임을 재개하고 해당 수치를 바꾼 뒤 다시 치트 메뉴를 여세요." : "추적 실패 (ARM 게임 및 유효 주소만 지원)"
+        }
+    }
+
+    private static func debugFolder() throws -> URL {
+        let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("DebugLogs", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    func exportWatch() {
+        guard !busy, let cheat = watching else { return }
+        busy = true
+        core({ () -> URL? in
+            do {
+                let url = try Self.debugFolder().appendingPathComponent("Watch_\(UUID().uuidString).json")
+                guard wipi_watch_export(url.path) else { return nil }
+                // Attach the saved cheat label and desired value, without publishing any data.
+                var object = (try JSONSerialization.jsonObject(with: Data(contentsOf: url))) as? [String: Any] ?? [:]
+                object["cheat_name"] = cheat.name
+                object["desired_value"] = cheat.value
+                object["saved_address"] = cheat.address
+                let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
+                try data.write(to: url, options: .atomic)
+                return url
+            } catch { return nil }
+        }) { url in
+            self.busy = false
+            if let url { self.reportFile = url; self.watching = nil }
+            self.diagnosticMessage = url == nil ? "저장 실패. 다시 저장을 시도하세요." : "추적 종료 및 JSON 저장 완료."
+        }
+    }
+
+    func exportCheats() {
+        let list = saved
+        do {
+            let url = try Self.debugFolder().appendingPathComponent("SavedCheats_\(UUID().uuidString).json")
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try encoder.encode(list).write(to: url, options: .atomic)
+            cheatFile = url
+            diagnosticMessage = "치트 목록 저장 완료."
+        } catch { diagnosticMessage = "치트 목록 저장 실패." }
     }
 
     func isSaved(_ address: UInt32) -> Bool {
@@ -174,12 +282,26 @@ final class CheatModel: ObservableObject {
     /// 값을 한 번 쓴다
     func write(_ cheat: SavedCheat) {
         guard let cheat = saved.first(where: { $0.address == cheat.address }) else { return }
+        if let root = cheat.pointerRoot, let offset = cheat.pointerOffset {
+            guard !busy, let expected = current[cheat.address], let expectedAddress = resolvedAddresses[cheat.address] else {
+                diagnosticMessage = "현재 값을 먼저 확인하세요."
+                return
+            }
+            busy = true
+            core({ wipi_pointer_write(root, offset, UInt8(cheat.width), expectedAddress, expected, cheat.value) }) { ok in
+                self.busy = false
+                self.diagnosticMessage = ok ? "포인터 치트 적용 완료." : "적용 거부: 주소 또는 기존 값 변경. 새로고침하세요."
+                self.refresh()
+            }
+            return
+        }
         core({ WipiCore.cheatWrite(address: cheat.address, width: cheat.width, value: cheat.value) }) { ok in
             if ok { self.current[cheat.address] = cheat.value }
         }
     }
 
     func setFrozen(_ cheat: SavedCheat, _ frozen: Bool) {
+        guard cheat.pointerRoot == nil else { return }
         guard let updated = update(cheat.address, { $0.frozen = frozen }) else { return }
         if frozen {
             core({ WipiCore.cheatFreeze(address: updated.address, width: updated.width, value: updated.value) }) { ok in
@@ -322,6 +444,19 @@ struct CheatView: View {
                 Text("cheat_manual_footer")
             }
 
+            Section("메모리 접근 추적 / 내보내기") {
+                if let watch = model.watching {
+                    Text("추적 중: \(watch.name.isEmpty ? String(format: "0x%08X", watch.address) : watch.name)")
+                    Button("추적 종료 및 JSON 저장") { model.exportWatch() }.disabled(model.busy)
+                }
+                Button("현재 값 새로고침") { model.refresh() }.disabled(model.busy)
+                Button("저장 치트 목록 JSON 저장") { model.exportCheats() }.disabled(model.saved.isEmpty || model.busy)
+                if let url = model.reportFile { ShareLink(item: url) { Text("추적 로그 공유") } }
+                if let url = model.cheatFile { ShareLink(item: url) { Text("치트 목록 공유") } }
+                if !model.diagnosticMessage.isEmpty { Text(model.diagnosticMessage).font(.footnote) }
+                Text("고정 주소 치트는 게임 재실행 후 실제 값이 맞는지 확인하세요.").font(.footnote)
+                Text("추적 중에는 인터프리터로 전환되어 느려질 수 있습니다. 로그는 기기에만 저장되며 공개 저장소에 업로드하지 마세요.").font(.footnote)
+            }
             Section {
                 ForEach(model.saved) { cheat in
                     SavedCheatRow(model: model, cheat: cheat)
@@ -370,11 +505,15 @@ private struct SavedCheatRow: View {
 
     // 입력 중인 글자는 여기서 들고, 숫자로 읽힐 때만 모델에 반영한다
     @State private var valueText: String
+    @State private var rootText: String
+    @State private var offsetText: String
 
     init(model: CheatModel, cheat: SavedCheat) {
         self.model = model
         self.cheat = cheat
         _valueText = State(initialValue: cheatValueText(cheat.value, width: cheat.width))
+        _rootText = State(initialValue: cheat.pointerRoot.map { String(format: "0x%08X", $0) } ?? "")
+        _offsetText = State(initialValue: cheat.pointerOffset.map { String($0) } ?? "0")
     }
 
     var body: some View {
@@ -389,8 +528,23 @@ private struct SavedCheatRow: View {
                     }
                 Button("cheat_write") { model.write(cheat) }
                     .buttonStyle(.bordered)
+                    .disabled(model.busy || model.watching != nil)
                 Toggle("cheat_freeze", isOn: Binding(get: { cheat.frozen }, set: { model.setFrozen(cheat, $0) }))
                     .fixedSize()
+                    .disabled(cheat.pointerRoot != nil || model.watching != nil)
+            }
+            Button("이 주소 접근 추적 시작") { model.startWatch(cheat) }
+                .disabled(model.busy || model.watching != nil || cheat.frozen)
+            DisclosureGroup("포인터 주소 등록 (검증된 후보만)") {
+                TextField("루트 주소 (16진수)", text: $rootText).textInputAutocapitalization(.never).autocorrectionDisabled()
+                TextField("오프셋 (10진수)", text: $offsetText).keyboardType(.numbersAndPunctuation)
+                Button("포인터 등록") {
+                    if let root = parseCheatAddress(rootText), let offset = Int32(offsetText) {
+                        model.registerPointer(cheat, root: root, offset: offset)
+                    }
+                }.disabled(model.busy || cheat.frozen || model.watching != nil || parseCheatAddress(rootText) == nil || Int32(offsetText) == nil)
+                if cheat.pointerRoot != nil { Button("포인터 등록 해제", role: .destructive) { model.clearPointer(cheat) }.disabled(model.busy || model.watching != nil) }
+                Text("[루트] + 오프셋으로 재실행 시 주소를 계산합니다. 실제 게임 값과 일치하는지 확인 후 쓰기를 누르세요. 포인터 고정은 지원하지 않습니다.").font(.caption)
             }
             Text(verbatim: detail)
                 .font(.caption.monospaced())
@@ -401,7 +555,12 @@ private struct SavedCheatRow: View {
 
     /// "0x40001234 · 4바이트 · 현재 1200"
     private var detail: String {
-        var parts = [String(format: "0x%08X", cheat.address), widthLabel(cheat.width)]
+        let address = model.resolvedAddresses[cheat.address] ?? cheat.address
+        var parts = [String(format: "0x%08X", address), widthLabel(cheat.width)]
+        if let root = cheat.pointerRoot, let offset = cheat.pointerOffset {
+            parts.append(String(format: "[0x%08X] %+d", root, offset))
+            if model.resolvedAddresses[cheat.address] == nil { parts.append("미해결") }
+        }
         if let value = model.current[cheat.address] {
             parts.append(String(format: NSLocalizedString("cheat_current", comment: ""), cheatValueText(value, width: cheat.width)))
         }

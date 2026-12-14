@@ -1,4 +1,4 @@
-name: Build WIPI IPA
+name: Build WIPI IPA and Release
 
 on:
   push:
@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -19,6 +19,8 @@ jobs:
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Install build tools
         run: |
@@ -69,16 +71,22 @@ jobs:
           /usr/bin/zip -qry "$GITHUB_WORKSPACE/dist/WipiEmulator.ipa" Payload
           /usr/bin/unzip -tq "$GITHUB_WORKSPACE/dist/WipiEmulator.ipa"
 
-      - name: Upload IPA
-        uses: actions/upload-artifact@v4
-        with:
-          name: WipiEmulator-IPA
-          path: dist/WipiEmulator.ipa
-          if-no-files-found: error
-          compression-level: 0
+      - name: Publish IPA to GitHub Releases
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$TAG" dist/WipiEmulator.ipa \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "WIPI Emulator Build ${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}" \
+            --notes "Automated unsigned iOS test build. Requires signing before installation. Commit: ${GITHUB_SHA}" \
+            --latest
 
       - name: Upload build log
-        if: always()
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: WipiEmulator-BuildLog

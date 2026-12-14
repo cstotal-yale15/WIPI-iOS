@@ -278,6 +278,31 @@ pub fn guarded_patch(address: u32, width: usize, expected: u32, replacement: u32
     }).unwrap_or(false)
 }
 
+pub fn watch_start(address: u32, width: u8) -> bool {
+    with_cheats(move |cheats, target| match target {
+        Target::Memory(memory) => cheats.watch.start(memory, wie_backend::WatchSpec { address, width }),
+        Target::Heap(_) => false,
+    }).unwrap_or(false)
+}
+pub fn watch_export(path: PathBuf) -> bool {
+    with_cheats(move |cheats, target| match target {
+        Target::Memory(memory) => cheats.watch.export(memory, &path).is_ok(),
+        Target::Heap(_) => false,
+    }).unwrap_or(false)
+}
+pub fn pointer_read(root: u32, offset: i32, width: usize) -> Option<(u32,u32)> {
+    with_cheats(move |_, target| match target {
+        Target::Memory(memory) => crate::watch::resolve(memory, root, offset, width),
+        Target::Heap(_) => None,
+    }).flatten()
+}
+pub fn pointer_write(root: u32, offset: i32, width: usize, expected_address: u32, expected: u32, replacement: u32) -> bool {
+    with_cheats(move |_, target| match target {
+        Target::Memory(memory) => crate::watch::guarded_write(memory, root, offset, width, expected_address, expected, replacement),
+        Target::Heap(_) => false,
+    }).unwrap_or(false)
+}
+
 pub fn cheat_supported() -> bool {
     with_cheats(|_, _| ()).is_some()
 }

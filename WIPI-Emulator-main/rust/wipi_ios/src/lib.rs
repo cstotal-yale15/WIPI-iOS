@@ -35,6 +35,25 @@ pub extern "C" fn wipi_guarded_patch(address: u32, width: u8, expected: u32, rep
     session::guarded_patch(address, width as usize, expected, replacement)
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn wipi_watch_start(address: u32, width: u8) -> bool { session::watch_start(address, width) }
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wipi_watch_export(path: *const c_char) -> bool {
+    let Some(path) = (unsafe { to_str(path) }) else { return false; };
+    session::watch_export(PathBuf::from(path))
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wipi_pointer_read(root: u32, offset: i32, width: u8, out_address: *mut u32, out_value: *mut u32) -> bool {
+    if out_address.is_null() || out_value.is_null() { return false; }
+    let Some((address,value)) = session::pointer_read(root, offset, width as usize) else { return false; };
+    unsafe { *out_address = address; *out_value = value; }
+    true
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn wipi_pointer_write(root: u32, offset: i32, width: u8, expected_address: u32, expected: u32, replacement: u32) -> bool {
+    session::pointer_write(root, offset, width as usize, expected_address, expected, replacement)
+}
+
 /// Enable/disable opt-in bounded graphics diagnostics.
 #[unsafe(no_mangle)]
 pub extern "C" fn wipi_graphics_log_enable(enabled: bool) -> bool { graphics_log::set_enabled(enabled) }

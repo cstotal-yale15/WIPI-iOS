@@ -29,6 +29,8 @@ pub struct EngineRunResult {
 
 pub trait ArmEngine: Send + AsAny {
     fn run(&mut self, end: u32, count: u32) -> Result<EngineRunResult>;
+    fn watch_start(&mut self, _spec: wie_backend::WatchSpec) -> bool { false }
+    fn watch_stop(&mut self) -> Option<wie_backend::WatchReport> { None }
     fn reg_write(&mut self, reg: ArmRegister, value: u32);
     fn reg_read(&self, reg: ArmRegister) -> u32;
     fn mem_map(&mut self, address: u32, size: usize, permission: MemoryPermission);

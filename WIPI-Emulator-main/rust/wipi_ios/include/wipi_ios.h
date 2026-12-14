@@ -22,6 +22,10 @@ bool wipi_graphics_log_enable(bool enabled);
 bool wipi_minigame_trace(bool enabled);
 bool wipi_minigame_capture(uint32_t stage, const char *path);
 bool wipi_guarded_patch(uint32_t address, uint8_t width, uint32_t expected, uint32_t replacement);
+bool wipi_watch_start(uint32_t address, uint8_t width);
+bool wipi_watch_export(const char *path);
+bool wipi_pointer_read(uint32_t root, int32_t offset, uint8_t width, uint32_t *out_address, uint32_t *out_value);
+bool wipi_pointer_write(uint32_t root, int32_t offset, uint8_t width, uint32_t expected_address, uint32_t expected, uint32_t replacement);
 void wipi_graphics_log_mark(void);
 bool wipi_graphics_log_export(const char *path);
 

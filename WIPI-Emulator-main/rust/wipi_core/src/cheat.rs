@@ -46,6 +46,7 @@ impl HeapSlots {
 #[derive(Default)]
 pub struct Cheats {
     pub(crate) minigame: crate::minigame::Capture,
+    pub(crate) watch: crate::watch::Capture,
     /// 현재 검색의 후보 (주소, 폭) — 주소·폭 순으로 정렬. 자동 검색이면 한 주소에 폭이 여럿일 수 있다.
     candidates: Vec<(u32, usize)>,
     /// 자동 검색(폭을 정하지 않음): 값이 들어가는 폭의 후보만 남긴다

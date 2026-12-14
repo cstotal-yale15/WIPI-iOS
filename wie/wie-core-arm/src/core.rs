@@ -781,6 +781,12 @@ impl ByteWrite for ArmCore {
 }
 
 impl GuestMemory for ArmCore {
+    fn watch_start(&mut self, spec: wie_backend::WatchSpec) -> bool {
+        self.inner.lock().engine.watch_start(spec)
+    }
+    fn watch_stop(&mut self) -> Option<wie_backend::WatchReport> {
+        self.inner.lock().engine.watch_stop()
+    }
     fn data_ranges(&self) -> Result<Vec<Range<u32>>> {
         // A title's image is loaded below the heap; what is mapped above it belongs to the runtime.
         let mut ranges: Vec<Range<u32>> = Vec::new();

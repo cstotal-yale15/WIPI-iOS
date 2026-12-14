@@ -3,6 +3,7 @@
 
 pub mod cheat;
 mod minigame;
+mod watch;
 pub mod platform;
 pub mod session;
 

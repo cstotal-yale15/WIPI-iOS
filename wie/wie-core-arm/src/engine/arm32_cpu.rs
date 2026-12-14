@@ -8,6 +8,11 @@ use wie_core_arm_aot::{
     RegionKey, RunFrame,
 };
 use wie_util::{Result, WieError};
+use wie_backend::{WatchAccess, WatchReport, WatchSpec};
+use core::ops::Range;
+const WATCH_LIMIT: u64 = 4096;
+#[derive(Clone, Copy)]
+struct DataHit { address: u32, width: u8, write: bool, before: u32, after: u32 }
 
 use crate::{
     aot::Aot,
@@ -18,6 +23,8 @@ pub struct Arm32CpuEngine {
     cpu: Cpu,
     mem: EmulatedMemory,
     aot: Option<Aot>,
+    images: Vec<Range<u32>>,
+    watch: Option<WatchReport>,
 }
 
 enum InstructionCacheInvalidation {
@@ -31,6 +38,8 @@ impl Arm32CpuEngine {
             cpu: Cpu::new(),
             mem: EmulatedMemory::new(),
             aot: None,
+            images: Vec::new(),
+            watch: None,
         }
     }
 
@@ -131,6 +140,18 @@ impl Arm32CpuEngine {
 }
 
 impl ArmEngine for Arm32CpuEngine {
+    fn watch_start(&mut self, spec: WatchSpec) -> bool {
+        if !spec.valid() { return false; }
+        let mut bytes = [0u8; 4];
+        if self.mem.read_range(spec.address, spec.width as usize, &mut bytes).is_err() { return false; }
+        self.watch = Some(WatchReport { spec, images: self.images.clone(), reads: 0, writes: 0, accesses: Vec::new() });
+        true
+    }
+    fn watch_stop(&mut self) -> Option<WatchReport> {
+        let mut report = self.watch.take()?;
+        report.images = self.images.clone();
+        Some(report)
+    }
     fn run(&mut self, end: u32, count: u32) -> Result<EngineRunResult> {
         if let Some(aot) = &mut self.aot {
             aot.poll_recompilations();
@@ -162,7 +183,9 @@ impl ArmEngine for Arm32CpuEngine {
             }
 
             let cpsr = self.cpu.reg_get(Mode::User, reg::CPSR);
-            if lookup_entry && !interpret_one && cpsr & 0x0100_0000 == 0 {
+            // The compiled backend accesses pages directly. Bypass it and the fast SVC
+            // stub while observing, otherwise CPU memory accesses would be missed.
+            if self.watch.is_none() && lookup_entry && !interpret_one && cpsr & 0x0100_0000 == 0 {
                 let key = RegionKey {
                     pc,
                     thumb: cpsr & 0x20 != 0,
@@ -219,7 +242,19 @@ impl ArmEngine for Arm32CpuEngine {
             lookup_entry = false;
 
             let cache_invalidation = self.instruction_cache_invalidation(pc, cpsr);
+            let spec = self.watch.as_ref().map(|watch| watch.spec);
+            let before_regs: Option<[u32; 16]> = spec.map(|_| {
+                core::array::from_fn(|index| self.cpu.reg_get(self.cpu.mode(), index as u8))
+            });
+            // Snapshot the fetched instruction before executing it; no guest code is built into the app.
+            let instruction_width = if cpsr & 0x20 != 0 { 2 } else { 4 };
+            let instruction = spec.and_then(|_| {
+                let mut bytes = [0u8; 4];
+                self.mem.read_range(pc, instruction_width, &mut bytes).ok()?;
+                Some(u32::from_le_bytes(bytes))
+            });
             let mut arm32cpu_memory = self.mem.as_arm32cpu_memory();
+            arm32cpu_memory.watch = spec;
             if !(self.cpu.step(&mut arm32cpu_memory)) {
                 return Err(WieError::FatalError(format!("Undefined instruction at {pc:#x} (CPSR: {cpsr:#x})")));
             }
@@ -237,6 +272,19 @@ impl ArmEngine for Arm32CpuEngine {
                 };
                 tracing::error!("memory fault accessing {x:#x} at pc {pc:#x} (lr {lr:#x}, sp {sp:#x}; r0-r12 {regs:x?}; stack {stack_words:x?})");
                 return Err(WieError::InvalidMemoryAccess(x));
+            }
+            if let (Some(report), Some(registers)) = (&mut self.watch, before_regs) {
+                for hit in arm32cpu_memory.hits {
+                    let sequence = report.reads + report.writes;
+                    let count = if hit.write { &mut report.writes } else { &mut report.reads };
+                    *count += 1;
+                    // Keep separate quotas so frequent reads cannot consume the write budget.
+                    if *count <= WATCH_LIMIT {
+                        report.accesses.push(WatchAccess { sequence, pc, cpsr, registers, instruction, instruction_width: instruction_width as u8,
+                            address: hit.address, width: hit.width, write: hit.write,
+                            before: hit.before, after: hit.after });
+                    }
+                }
             }
             budget_consumed += 1;
             let next_pc = self.cpu.reg_get(Mode::User, reg::PC);
@@ -300,6 +348,10 @@ impl ArmEngine for Arm32CpuEngine {
     }
 
     fn record_image(&mut self, address: u32, size: usize) {
+        if let Ok(size) = u32::try_from(size)
+            && let Some(end) = address.checked_add(size) {
+            if !self.images.iter().any(|r| r.start == address && r.end == end) { self.images.push(address..end); }
+        }
         if let Some(aot) = &mut self.aot {
             aot.record_image(address, size);
         }
@@ -531,6 +583,8 @@ impl EmulatedMemory {
 struct Arm32CpuMemory<'a> {
     emulated_memory: &'a mut EmulatedMemory,
     memory_error: Option<u32>,
+    watch: Option<WatchSpec>,
+    hits: Vec<DataHit>,
 }
 
 impl<'a> Arm32CpuMemory<'a> {
@@ -538,6 +592,15 @@ impl<'a> Arm32CpuMemory<'a> {
         Self {
             emulated_memory,
             memory_error: None,
+            watch: None,
+            hits: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn observe(&mut self, address: u32, width: u8, write: bool, before: u32, after: u32) {
+        if self.watch.is_some_and(|spec| spec.overlaps(address, width)) {
+            self.hits.push(DataHit { address, width, write, before, after });
         }
     }
 
@@ -565,7 +628,9 @@ impl Memory for Arm32CpuMemory<'_> {
 
         let data = page.unwrap();
 
-        data[offset as usize]
+        let value = data[offset as usize];
+        self.observe(addr, 1, false, value as u32, value as u32);
+        value
     }
 
     fn r16(&mut self, addr: u32) -> u16 {
@@ -578,7 +643,9 @@ impl Memory for Arm32CpuMemory<'_> {
 
         let data = page.unwrap();
 
-        u16::from_le_bytes(data[offset as usize..offset as usize + 2].try_into().unwrap())
+        let value = u16::from_le_bytes(data[offset as usize..offset as usize + 2].try_into().unwrap());
+        self.observe(addr, 2, false, value as u32, value as u32);
+        value
     }
 
     fn r32(&mut self, addr: u32) -> u32 {
@@ -590,7 +657,9 @@ impl Memory for Arm32CpuMemory<'_> {
         }
 
         let data = page.unwrap();
-        u32::from_le_bytes(data[offset as usize..offset as usize + 4].try_into().unwrap())
+        let value = u32::from_le_bytes(data[offset as usize..offset as usize + 4].try_into().unwrap());
+        self.observe(addr, 4, false, value as u32, value as u32);
+        value
     }
 
     fn w8(&mut self, addr: u32, val: u8) {
@@ -603,7 +672,9 @@ impl Memory for Arm32CpuMemory<'_> {
 
         let data = page.unwrap();
 
+        let old = data[offset as usize];
         data[offset as usize] = val;
+        self.observe(addr, 1, true, old as u32, val as u32);
     }
 
     fn w16(&mut self, addr: u32, val: u16) {
@@ -616,7 +687,9 @@ impl Memory for Arm32CpuMemory<'_> {
 
         let data = page.unwrap();
 
+        let old = u16::from_le_bytes(data[offset as usize..offset as usize + 2].try_into().unwrap());
         data[offset as usize..offset as usize + 2].copy_from_slice(&val.to_le_bytes());
+        self.observe(addr, 2, true, old as u32, val as u32);
     }
 
     fn w32(&mut self, addr: u32, val: u32) {
@@ -629,7 +702,9 @@ impl Memory for Arm32CpuMemory<'_> {
 
         let data = page.unwrap();
 
+        let old = u32::from_le_bytes(data[offset as usize..offset as usize + 4].try_into().unwrap());
         data[offset as usize..offset as usize + 4].copy_from_slice(&val.to_le_bytes());
+        self.observe(addr, 4, true, old as u32, val as u32);
     }
 }
 
@@ -673,6 +748,27 @@ mod tests {
         let mut bytes = [0; 2];
         assert_eq!(engine.mem_read(u32::MAX, 2, &mut bytes).unwrap(), 2);
         assert_eq!(&bytes, b"xy");
+    }
+
+    #[test]
+    fn watch_records_guest_read_write_and_registers() {
+        let mut engine = Arm32CpuEngine::new();
+        engine.mem_map(0x10000, PAGE_SIZE, MemoryPermission::ReadWriteExecute);
+        engine.mem_map(0x20000, PAGE_SIZE, MemoryPermission::ReadWrite);
+        engine.mem_write(0x10000, &[0x01, 0x68, 0x01, 0x31, 0x01, 0x60]).unwrap();
+        engine.mem_write(0x20000, &42u32.to_le_bytes()).unwrap();
+        engine.reg_write(ArmRegister::R0, 0x20000);
+        engine.reg_write(ArmRegister::PC, 0x10001);
+        assert!(engine.watch_start(WatchSpec { address: 0x20000, width: 4 }));
+        engine.run(0x10006, 3).unwrap();
+        let report = engine.watch_stop().unwrap();
+        assert_eq!((report.reads, report.writes), (1, 1));
+        assert_eq!(report.accesses[0].pc, 0x10000);
+        assert_eq!(report.accesses[0].instruction, Some(0x6801));
+        let write = &report.accesses[1];
+        assert!(write.write);
+        assert_eq!((write.pc, write.before, write.after, write.registers[1]), (0x10004, 42, 43, 43));
+        assert!(engine.watch_stop().is_none());
     }
 
     #[derive(Default)]

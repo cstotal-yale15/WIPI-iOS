@@ -21,3 +21,6 @@ local-logs/
 dist/
 **/target/
 .DS_Store
+
+Watch_*.json
+SavedCheats_*.json

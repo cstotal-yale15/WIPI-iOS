@@ -50,11 +50,34 @@ pub trait Emulator {
     }
 }
 
+/// Opt-in CPU data access observation. Addresses are guest addresses, not host pointers.
+#[derive(Clone, Copy, Debug)]
+pub struct WatchSpec { pub address: u32, pub width: u8 }
+impl WatchSpec {
+    pub fn valid(self) -> bool { matches!(self.width, 1 | 2 | 4) && self.address.checked_add(u32::from(self.width)).is_some() }
+    pub fn overlaps(self, address: u32, width: u8) -> bool {
+        u64::from(address) < u64::from(self.address) + u64::from(self.width)
+            && u64::from(self.address) < u64::from(address) + u64::from(width)
+    }
+}
+#[derive(Clone, Debug)]
+pub struct WatchAccess {
+    pub sequence: u64, pub pc: u32, pub cpsr: u32, pub registers: [u32; 16],
+    pub instruction: Option<u32>, pub instruction_width: u8,
+    pub address: u32, pub width: u8, pub write: bool, pub before: u32, pub after: u32,
+}
+#[derive(Clone, Debug)]
+pub struct WatchReport {
+    pub spec: WatchSpec, pub images: Vec<Range<u32>>,
+    pub reads: u64, pub writes: u64, pub accesses: Vec<WatchAccess>,
+}
 /// Memory of a title that runs on an emulated CPU.
 pub trait GuestMemory: ByteRead + ByteWrite {
     /// Address ranges holding the title's own data: its loaded image and the heap blocks it has
     /// allocated.
     fn data_ranges(&self) -> Result<Vec<Range<u32>>>;
+    fn watch_start(&mut self, _spec: WatchSpec) -> bool { false }
+    fn watch_stop(&mut self) -> Option<WatchReport> { None }
 }
 
 /// A place in a Java heap that holds an integer: a static field of a class, or a field or an

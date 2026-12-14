@@ -456,6 +456,8 @@ impl DebuggedArm32CpuEngine {
 }
 
 impl ArmEngine for DebuggedArm32CpuEngine {
+    fn watch_start(&mut self, spec: wie_backend::WatchSpec) -> bool { self.debug.cpu.lock().watch_start(spec) }
+    fn watch_stop(&mut self) -> Option<wie_backend::WatchReport> { self.debug.cpu.lock().watch_stop() }
     fn run(&mut self, end: u32, count: u32) -> WieResult<EngineRunResult> {
         let mut budget_consumed = 0;
         loop {

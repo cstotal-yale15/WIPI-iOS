@@ -1,7 +1,13 @@
 name: Build WIPI IPA
 
 on:
+  push:
+    branches: [main, master]
   workflow_dispatch:
+
+concurrency:
+  group: wipi-ipa-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

@@ -1,0 +1,39 @@
+[package]
+name = "wie-lgt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+bytemuck = { workspace = true }
+encoding_rs = { workspace = true }
+futures = { workspace = true }
+lazy_static = { workspace = true }
+serde = { workspace = true }
+spin = { workspace = true }
+toml = { workspace = true }
+tracing = { workspace = true }
+
+elf = { version = "^0.8" }
+jiff = { version = "^1.0", default-features = false }
+
+jvm = { workspace = true }
+jvm-class-proto = { workspace = true }
+jvm-types = { workspace = true }
+rustjava-runtime = { workspace = true }
+wipi-types = { workspace = true, features = ["lgt"] }
+
+wie-backend = { workspace = true }
+wie-core-arm = { workspace = true }
+wie-jvm-support = { workspace = true }
+wie-midp = { workspace = true }
+wie-util = { workspace = true }
+wie-wipi-c = { workspace = true }
+wie-wipi-java = { workspace = true }
+
+[dev-dependencies]
+test-utils = { workspace = true }

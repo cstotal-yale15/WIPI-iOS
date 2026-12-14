@@ -1,0 +1,400 @@
+# Vtable word 0 contains the raw-class pointer; method index 0 starts at word 1.
+# vtable_size counts method entries, including unknown entries.
+# Field indexes address 32-bit words in instance field storage.
+
+[[class]]
+# Index 0 is the compiler's instance-initializer callback, not a Java method. getClass/equals/toString
+# are confirmed; the rest follow the CLDC declaration order (getClass, hashCode, equals, toString,
+# notify, notifyAll, wait(J), wait(JI), wait()), which reproduces all three confirmed indices.
+# notify=5 is backed by LGT 배틀몬스터 (Game.startApp dispatches through slot 5).
+name = "java/lang/Object"
+vtable_size = 10
+vtable = [
+    { name = "getClass", descriptor = "()Ljava/lang/Class;", index = 1 },
+    { name = "hashCode", descriptor = "()I", index = 2 },
+    { name = "equals", descriptor = "(Ljava/lang/Object;)Z", index = 3 },
+    { name = "toString", descriptor = "()Ljava/lang/String;", index = 4 },
+    { name = "notify", descriptor = "()V", index = 5 },
+    { name = "notifyAll", descriptor = "()V", index = 6 },
+    { name = "wait", descriptor = "(J)V", index = 7 },
+    { name = "wait", descriptor = "(JI)V", index = 8 },
+    { name = "wait", descriptor = "()V", index = 9 },
+]
+
+[[class]]
+name = "java/lang/Class"
+vtable = [
+    { name = "getResourceAsStream", descriptor = "(Ljava/lang/String;)Ljava/io/InputStream;", index = 16 },
+]
+field = [
+    { name = "nativeClassName", descriptor = "I", index = 2 },
+    { name = "initializationState", descriptor = "I", index = 4 },
+]
+
+[[class]]
+# read x3, available and close are confirmed; the CLDC declaration order (read, read, read, skip,
+# available, close, mark, reset, markSupported) fills the gaps. skip(J)=13 is backed by LGT
+# 배틀몬스터, whose loader thread calls slot 13 on a ByteArrayInputStream.
+name = "java/io/InputStream"
+vtable = [
+    { name = "read", descriptor = "()I", index = 10 },
+    { name = "read", descriptor = "([B)I", index = 11 },
+    { name = "read", descriptor = "([BII)I", index = 12 },
+    { name = "skip", descriptor = "(J)J", index = 13 },
+    { name = "available", descriptor = "()I", index = 14 },
+    { name = "close", descriptor = "()V", index = 15 },
+    { name = "mark", descriptor = "(I)V", index = 16 },
+    { name = "reset", descriptor = "()V", index = 17 },
+    { name = "markSupported", descriptor = "()Z", index = 18 },
+]
+
+[[class]]
+# CLDC declaration order; close=14 is backed by LGT 메이플스토리2007, which calls slot 14 on the
+# stream it just wrote a record into (slot 13 would be flush, 10-12 the write overloads).
+name = "java/io/OutputStream"
+vtable = [
+    { name = "write", descriptor = "(I)V", index = 10 },
+    { name = "write", descriptor = "([B)V", index = 11 },
+    { name = "write", descriptor = "([BII)V", index = 12 },
+    { name = "flush", descriptor = "()V", index = 13 },
+    { name = "close", descriptor = "()V", index = 14 },
+]
+
+[[class]]
+name = "java/io/Reader"
+vtable = [
+    { name = "read", descriptor = "([C)I", index = 11 },
+    { name = "close", descriptor = "()V", index = 18 },
+]
+
+[[class]]
+# readByte is confirmed; readShort is backed by a call site that stores the result into a short[]
+# (LGT 배틀몬스터), readFully([B)=19 by 스파이더맨3, readFully([BII)=20 by 서든어택포켓, and
+# readUTF=32 by 슈퍼액션히어로 (slot 32 on the stream getResourceAsStream returned, result fed to
+# String.getBytes), which also places CLDC 1.1's readFloat/readDouble at 30/31. The remaining entries follow the CLDC declaration order between and after those
+# anchors (readFully, readFully, skipBytes, readBoolean, readByte, readUnsignedByte, readShort,
+# readUnsignedShort, readChar, readInt, readLong, readUTF starting at index 19).
+name = "java/io/DataInputStream"
+vtable = [
+    { name = "readFully", descriptor = "([B)V", index = 19 },
+    { name = "readFully", descriptor = "([BII)V", index = 20 },
+    { name = "skipBytes", descriptor = "(I)I", index = 21 },
+    { name = "readBoolean", descriptor = "()Z", index = 22 },
+    { name = "readByte", descriptor = "()B", index = 23 },
+    { name = "readUnsignedByte", descriptor = "()I", index = 24 },
+    { name = "readShort", descriptor = "()S", index = 25 },
+    { name = "readUnsignedShort", descriptor = "()I", index = 26 },
+    { name = "readChar", descriptor = "()C", index = 27 },
+    { name = "readInt", descriptor = "()I", index = 28 },
+    { name = "readLong", descriptor = "()J", index = 29 },
+    { name = "readFloat", descriptor = "()F", index = 30 },
+    { name = "readDouble", descriptor = "()D", index = 31 },
+    { name = "readUTF", descriptor = "()Ljava/lang/String;", index = 32 },
+]
+
+[[class]]
+# length/charAt/getBytes()/substring(II)/trim/toCharArray are confirmed. The CLDC 1.1 declaration
+# order with Object overrides (equals, hashCode, toString) folded into their Object slots reproduces
+# all six, so the remaining entries are filled from that order. indexOf(I)=21 is backed by LGT 일지매영웅전기.
+name = "java/lang/String"
+vtable = [
+    { name = "length", descriptor = "()I", index = 10 },
+    { name = "charAt", descriptor = "(I)C", index = 11 },
+    { name = "getChars", descriptor = "(II[CI)V", index = 12 },
+    { name = "getBytes", descriptor = "(Ljava/lang/String;)[B", index = 13 },
+    { name = "getBytes", descriptor = "()[B", index = 14 },
+    { name = "equalsIgnoreCase", descriptor = "(Ljava/lang/String;)Z", index = 15 },
+    { name = "compareTo", descriptor = "(Ljava/lang/String;)I", index = 16 },
+    { name = "regionMatches", descriptor = "(ZILjava/lang/String;II)Z", index = 17 },
+    { name = "startsWith", descriptor = "(Ljava/lang/String;I)Z", index = 18 },
+    { name = "startsWith", descriptor = "(Ljava/lang/String;)Z", index = 19 },
+    { name = "endsWith", descriptor = "(Ljava/lang/String;)Z", index = 20 },
+    { name = "indexOf", descriptor = "(I)I", index = 21 },
+    { name = "indexOf", descriptor = "(II)I", index = 22 },
+    { name = "lastIndexOf", descriptor = "(I)I", index = 23 },
+    { name = "lastIndexOf", descriptor = "(II)I", index = 24 },
+    { name = "indexOf", descriptor = "(Ljava/lang/String;)I", index = 25 },
+    { name = "indexOf", descriptor = "(Ljava/lang/String;I)I", index = 26 },
+    { name = "substring", descriptor = "(I)Ljava/lang/String;", index = 27 },
+    { name = "substring", descriptor = "(II)Ljava/lang/String;", index = 28 },
+    { name = "concat", descriptor = "(Ljava/lang/String;)Ljava/lang/String;", index = 29 },
+    { name = "replace", descriptor = "(CC)Ljava/lang/String;", index = 30 },
+    { name = "toLowerCase", descriptor = "()Ljava/lang/String;", index = 31 },
+    { name = "toUpperCase", descriptor = "()Ljava/lang/String;", index = 32 },
+    { name = "trim", descriptor = "()Ljava/lang/String;", index = 33 },
+    { name = "toCharArray", descriptor = "()[C", index = 34 },
+]
+
+[[class]]
+# append(Object)=17, append(String)=18, append(I)=23 and delete=27 are confirmed; the CLDC 1.1
+# declaration order (length, capacity, ensureCapacity, setLength, charAt, getChars, setCharAt, the
+# append overloads, delete, deleteCharAt, the insert overloads, reverse; toString folds into Object's
+# slot 4) reproduces all four. append(C)=22 is backed by LGT 훼밀리마트타이쿤 (startApp, lr 0xc5544).
+name = "java/lang/StringBuffer"
+vtable_size = 39
+vtable = [
+    { name = "length", descriptor = "()I", index = 10 },
+    { name = "capacity", descriptor = "()I", index = 11 },
+    { name = "ensureCapacity", descriptor = "(I)V", index = 12 },
+    { name = "setLength", descriptor = "(I)V", index = 13 },
+    { name = "charAt", descriptor = "(I)C", index = 14 },
+    { name = "getChars", descriptor = "(II[CI)V", index = 15 },
+    { name = "setCharAt", descriptor = "(IC)V", index = 16 },
+    { name = "append", descriptor = "(Ljava/lang/Object;)Ljava/lang/StringBuffer;", index = 17 },
+    { name = "append", descriptor = "(Ljava/lang/String;)Ljava/lang/StringBuffer;", index = 18 },
+    { name = "append", descriptor = "([C)Ljava/lang/StringBuffer;", index = 19 },
+    { name = "append", descriptor = "([CII)Ljava/lang/StringBuffer;", index = 20 },
+    { name = "append", descriptor = "(Z)Ljava/lang/StringBuffer;", index = 21 },
+    { name = "append", descriptor = "(C)Ljava/lang/StringBuffer;", index = 22 },
+    { name = "append", descriptor = "(I)Ljava/lang/StringBuffer;", index = 23 },
+    { name = "append", descriptor = "(J)Ljava/lang/StringBuffer;", index = 24 },
+    { name = "append", descriptor = "(F)Ljava/lang/StringBuffer;", index = 25 },
+    { name = "append", descriptor = "(D)Ljava/lang/StringBuffer;", index = 26 },
+    { name = "delete", descriptor = "(II)Ljava/lang/StringBuffer;", index = 27 },
+    { name = "deleteCharAt", descriptor = "(I)Ljava/lang/StringBuffer;", index = 28 },
+    { name = "insert", descriptor = "(ILjava/lang/Object;)Ljava/lang/StringBuffer;", index = 29 },
+    { name = "insert", descriptor = "(ILjava/lang/String;)Ljava/lang/StringBuffer;", index = 30 },
+    { name = "insert", descriptor = "(I[C)Ljava/lang/StringBuffer;", index = 31 },
+    { name = "insert", descriptor = "(IZ)Ljava/lang/StringBuffer;", index = 32 },
+    { name = "insert", descriptor = "(IC)Ljava/lang/StringBuffer;", index = 33 },
+    { name = "insert", descriptor = "(II)Ljava/lang/StringBuffer;", index = 34 },
+    { name = "insert", descriptor = "(IJ)Ljava/lang/StringBuffer;", index = 35 },
+    { name = "insert", descriptor = "(IF)Ljava/lang/StringBuffer;", index = 36 },
+    { name = "insert", descriptor = "(ID)Ljava/lang/StringBuffer;", index = 37 },
+    { name = "reverse", descriptor = "()Ljava/lang/StringBuffer;", index = 38 },
+]
+[[class]]
+# println(String)=34 is confirmed. The CLDC 1.1 declaration order (checkError, the protected
+# setError, the print overloads, the println overloads; write/flush/close in OutputStream's slots)
+# reproduces it only when setError counts, so it does. println(Z)=27 is backed by LGT 훼밀리마트타이쿤.
+name = "java/io/PrintStream"
+vtable_size = 36
+vtable = [
+    { name = "checkError", descriptor = "()Z", index = 15 },
+    { name = "setError", descriptor = "()V", index = 16 },
+    { name = "print", descriptor = "(Z)V", index = 17 },
+    { name = "print", descriptor = "(C)V", index = 18 },
+    { name = "print", descriptor = "(I)V", index = 19 },
+    { name = "print", descriptor = "(J)V", index = 20 },
+    { name = "print", descriptor = "(F)V", index = 21 },
+    { name = "print", descriptor = "(D)V", index = 22 },
+    { name = "print", descriptor = "([C)V", index = 23 },
+    { name = "print", descriptor = "(Ljava/lang/String;)V", index = 24 },
+    { name = "print", descriptor = "(Ljava/lang/Object;)V", index = 25 },
+    { name = "println", descriptor = "()V", index = 26 },
+    { name = "println", descriptor = "(Z)V", index = 27 },
+    { name = "println", descriptor = "(C)V", index = 28 },
+    { name = "println", descriptor = "(I)V", index = 29 },
+    { name = "println", descriptor = "(J)V", index = 30 },
+    { name = "println", descriptor = "(F)V", index = 31 },
+    { name = "println", descriptor = "(D)V", index = 32 },
+    { name = "println", descriptor = "([C)V", index = 33 },
+    { name = "println", descriptor = "(Ljava/lang/String;)V", index = 34 },
+    { name = "println", descriptor = "(Ljava/lang/Object;)V", index = 35 },
+]
+[[class]]
+# start=10 and setPriority=14 are confirmed. run=11 is backed by LGT 일지매영웅전기: its loader is
+# a Thread subclass whose compiler vtable overrides slot 11, and wie only recognises that slot as
+# run() — so that Thread.start reaches it — when the parent table names it. isAlive=13 is only a
+# guess that let 메이플스토리2007 past its slot-13 call. (The slot-32 call that once looked like
+# Thread.getName turned out to be DataInputStream.readUTF on a resource stream.)
+name = "java/lang/Thread"
+vtable = [
+    { name = "start", descriptor = "()V", index = 10 },
+    { name = "run", descriptor = "()V", index = 11 },
+    { name = "isAlive", descriptor = "()Z", index = 13 },
+    { name = "setPriority", descriptor = "(I)V", index = 14 },
+]
+
+[[class]]
+# gc is confirmed by call sites in six LGT titles (39 `Runtime.getRuntime().gc()` sites in one of them).
+# freeMemory/totalMemory follow the CLDC declaration order (exit, freeMemory, totalMemory, gc) and are not
+# confirmed yet; index 10 (exit) is deliberately left unmapped so a misprediction cannot terminate the app.
+name = "java/lang/Runtime"
+vtable_size = 14
+vtable = [
+    { name = "freeMemory", descriptor = "()J", index = 11 },
+    { name = "totalMemory", descriptor = "()J", index = 12 },
+    { name = "gc", descriptor = "()V", index = 13 },
+]
+
+[[class]]
+# size=15, elementAt=23, removeElementAt=27 and insertElementAt=28 are confirmed; the CLDC 1.1
+# declaration order (copyInto ... removeAllElements, toString in Object's slot 4) reproduces all four,
+# which also fixes Stack's first own slot at 32.
+name = "java/util/Vector"
+vtable_size = 32
+vtable = [
+    { name = "copyInto", descriptor = "([Ljava/lang/Object;)V", index = 10 },
+    { name = "trimToSize", descriptor = "()V", index = 11 },
+    { name = "ensureCapacity", descriptor = "(I)V", index = 12 },
+    { name = "setSize", descriptor = "(I)V", index = 13 },
+    { name = "capacity", descriptor = "()I", index = 14 },
+    { name = "size", descriptor = "()I", index = 15 },
+    { name = "isEmpty", descriptor = "()Z", index = 16 },
+    { name = "elements", descriptor = "()Ljava/util/Enumeration;", index = 17 },
+    { name = "contains", descriptor = "(Ljava/lang/Object;)Z", index = 18 },
+    { name = "indexOf", descriptor = "(Ljava/lang/Object;)I", index = 19 },
+    { name = "indexOf", descriptor = "(Ljava/lang/Object;I)I", index = 20 },
+    { name = "lastIndexOf", descriptor = "(Ljava/lang/Object;)I", index = 21 },
+    { name = "lastIndexOf", descriptor = "(Ljava/lang/Object;I)I", index = 22 },
+    { name = "elementAt", descriptor = "(I)Ljava/lang/Object;", index = 23 },
+    { name = "firstElement", descriptor = "()Ljava/lang/Object;", index = 24 },
+    { name = "lastElement", descriptor = "()Ljava/lang/Object;", index = 25 },
+    { name = "setElementAt", descriptor = "(Ljava/lang/Object;I)V", index = 26 },
+    { name = "removeElementAt", descriptor = "(I)V", index = 27 },
+    { name = "insertElementAt", descriptor = "(Ljava/lang/Object;I)V", index = 28 },
+    { name = "addElement", descriptor = "(Ljava/lang/Object;)V", index = 29 },
+    { name = "removeElement", descriptor = "(Ljava/lang/Object;)Z", index = 30 },
+    { name = "removeAllElements", descriptor = "()V", index = 31 },
+]
+[[class]]
+# get(int) is confirmed by LGT 붕어빵타이쿤3, which fills an int[4] from slot 19 with the
+# field ids 1, 2, 5, 11 (YEAR, MONTH, DATE, HOUR_OF_DAY); setTime=29 by 훼밀리마트타이쿤, which
+# calls slot 29 with the Date it just built. The other Calendar slots are unknown.
+name = "java/util/Calendar"
+vtable = [
+    { name = "get", descriptor = "(I)I", index = 19 },
+    { name = "setTime", descriptor = "(Ljava/util/Date;)V", index = 29 },
+]
+
+[[class]]
+# CLDC 1.1 declaration order (setSeed, next, nextInt, nextInt(int), nextLong, nextFloat, nextDouble);
+# slot 10 is backed only by LGT 슈퍼액션히어로 reaching it.
+name = "java/util/Random"
+vtable = [
+    { name = "setSeed", descriptor = "(J)V", index = 10 },
+    { name = "next", descriptor = "(I)I", index = 11 },
+    { name = "nextInt", descriptor = "()I", index = 12 },
+    { name = "nextInt", descriptor = "(I)I", index = 13 },
+    { name = "nextLong", descriptor = "()J", index = 14 },
+    { name = "nextFloat", descriptor = "()F", index = 15 },
+    { name = "nextDouble", descriptor = "()D", index = 16 },
+]
+
+[[class]]
+# schedule(TimerTask,J,J)=12 is backed by LGT 학교가는길 (five argument words, a TimerTask in r1);
+# the rest follows the CLDC order with cancel() last, which is the only order that puts the
+# three-argument schedule at 12.
+name = "java/util/Timer"
+vtable = [
+    { name = "schedule", descriptor = "(Ljava/util/TimerTask;J)V", index = 10 },
+    { name = "schedule", descriptor = "(Ljava/util/TimerTask;Ljava/util/Date;)V", index = 11 },
+    { name = "schedule", descriptor = "(Ljava/util/TimerTask;JJ)V", index = 12 },
+    { name = "schedule", descriptor = "(Ljava/util/TimerTask;Ljava/util/Date;J)V", index = 13 },
+    { name = "scheduleAtFixedRate", descriptor = "(Ljava/util/TimerTask;JJ)V", index = 14 },
+    { name = "scheduleAtFixedRate", descriptor = "(Ljava/util/TimerTask;Ljava/util/Date;J)V", index = 15 },
+    { name = "cancel", descriptor = "()V", index = 16 },
+]
+
+[[class]]
+# LGT 학교가는길's TimerTask subclass keeps its run() in slot 10 of its own vtable, and cancel()=11 is
+# what it calls on the task it replaces (lr 0x23a8); scheduledExecutionTime follows the CLDC order.
+name = "java/util/TimerTask"
+vtable = [
+    { name = "run", descriptor = "()V", index = 10 },
+    { name = "cancel", descriptor = "()Z", index = 11 },
+    { name = "scheduledExecutionTime", descriptor = "()J", index = 12 },
+]
+
+[[class]]
+name = "java/lang/Runnable"
+vtable = [
+    { name = "run", descriptor = "()V", index = 10 },
+]
+
+
+[[class]]
+name = "org/kwis/msp/lcdui/Jlet"
+vtable = [
+    { name = "startApp", descriptor = "([Ljava/lang/String;)V", index = 15 },
+    { name = "pauseApp", descriptor = "()V", index = 16 },
+    { name = "resumeApp", descriptor = "()V", index = 17 },
+    { name = "destroyApp", descriptor = "(Z)V", index = 18 },
+]
+
+[[class]]
+name = "org/kwis/msp/lcdui/Card"
+vtable = [
+    { name = "keyNotify", descriptor = "(II)Z", index = 25 },
+    { name = "paint", descriptor = "(Lorg/kwis/msp/lcdui/Graphics;)V", index = 27 },
+]
+# Imported by LGT 서든어택포켓 (x, y). Card subclasses compiled against the handset place their own
+# fields from word 8, 12 or 13 on, so pins must stay below 8.
+field = [
+    { name = "x", descriptor = "I", index = 0 },
+    { name = "y", descriptor = "I", index = 1 },
+    { name = "w", descriptor = "I", index = 2 },
+    { name = "h", descriptor = "I", index = 3 },
+]
+
+[[class]]
+# Titles import these through the link tables, so they must sit in the app-visible storage; Font is
+# final, so any word works.
+name = "org/kwis/msp/lcdui/Font"
+field = [
+    { name = "face", descriptor = "I", index = 0 },
+    { name = "style", descriptor = "I", index = 1 },
+    { name = "size", descriptor = "I", index = 2 },
+]
+
+[[class]]
+# Imported by LGT 레전드오브마스터, 서든어택포켓, 월드장기체스, 훼밀리마트타이쿤. Subclasses of
+# TextBoxComponent/TextFieldComponent start their own fields at word 43/45.
+name = "org/kwis/msp/lwc/TextComponent"
+field = [
+    { name = "m_cPos", descriptor = "I", index = 0 },
+    { name = "iMode", descriptor = "I", index = 1 },
+    { name = "maxLength", descriptor = "I", index = 2 },
+    { name = "m_td", descriptor = "[C", index = 3 },
+    { name = "imHandler", descriptor = "Lorg/kwis/msp/lcdui/InputMethodHandler;", index = 4 },
+]
+
+[[class]]
+# Vector ends at 31; push=32 is backed by LGT 학교가는길 (startApp, lr 0x25c0), the rest follow the
+# CLDC declaration order.
+name = "java/util/Stack"
+vtable_size = 37
+vtable = [
+    { name = "push", descriptor = "(Ljava/lang/Object;)Ljava/lang/Object;", index = 32 },
+    { name = "pop", descriptor = "()Ljava/lang/Object;", index = 33 },
+    { name = "peek", descriptor = "()Ljava/lang/Object;", index = 34 },
+    { name = "empty", descriptor = "()Z", index = 35 },
+    { name = "search", descriptor = "(Ljava/lang/Object;)I", index = 36 },
+]
+
+[[class]]
+# OutputStream ends at 14 (write/flush/close overrides keep those slots); writeInt=19 is backed by
+# LGT 서든어택포켓 and 턴, the rest follow the CLDC declaration order.
+name = "java/io/DataOutputStream"
+vtable_size = 25
+vtable = [
+    { name = "writeBoolean", descriptor = "(Z)V", index = 15 },
+    { name = "writeByte", descriptor = "(I)V", index = 16 },
+    { name = "writeShort", descriptor = "(I)V", index = 17 },
+    { name = "writeChar", descriptor = "(I)V", index = 18 },
+    { name = "writeInt", descriptor = "(I)V", index = 19 },
+    { name = "writeLong", descriptor = "(J)V", index = 20 },
+    { name = "writeFloat", descriptor = "(F)V", index = 21 },
+    { name = "writeDouble", descriptor = "(D)V", index = 22 },
+    { name = "writeChars", descriptor = "(Ljava/lang/String;)V", index = 23 },
+    { name = "writeUTF", descriptor = "(Ljava/lang/String;)V", index = 24 },
+]
+
+[[class]]
+# OutputStream ends at 14 (the write/close overrides keep those slots); toByteArray=16 is backed by
+# LGT 서든어택포켓, 턴 and 훼밀리마트타이쿤 (the call after the DataOutputStream.writeInt above), the
+# rest follow the CLDC declaration order (reset, toByteArray, size; toString in Object's slot 4).
+name = "java/io/ByteArrayOutputStream"
+vtable_size = 18
+vtable = [
+    { name = "reset", descriptor = "()V", index = 15 },
+    { name = "toByteArray", descriptor = "()[B", index = 16 },
+    { name = "size", descriptor = "()I", index = 17 },
+]
+
+[[class]]
+name = "java/lang/Integer"
+vtable = [
+    { name = "intValue", descriptor = "()I", index = 12 },
+]

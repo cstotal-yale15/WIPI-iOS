@@ -1,0 +1,80 @@
+name: Build WIPI IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-apple-ios
+          if ! command -v xcodegen >/dev/null; then
+            brew install xcodegen
+          fi
+          rustc --version
+          xcodegen --version
+
+      - name: Generate Xcode project and build device app
+        working-directory: WIPI-Emulator-main/ios
+        run: |
+          set -euo pipefail
+          test -f ../../wie/wie-wipi-c/Cargo.toml
+          chmod +x build_rust.sh
+          xcodegen generate
+          xcodebuild \
+            -project WipiEmulator.xcodeproj \
+            -scheme WipiEmulator \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/wipi-build" \
+            ARCHS=arm64 \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY= \
+            DEVELOPMENT_TEAM= \
+            PRODUCT_BUNDLE_IDENTIFIER=com.local.wipi.tycoon3 \
+            ENABLE_USER_SCRIPT_SANDBOXING=NO \
+            build 2>&1 | tee "$RUNNER_TEMP/wipi-build.log"
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/wipi-build/Build/Products/Release-iphoneos/WipiEmulator.app"
+          test -f "$APP/Info.plist"
+          test -f "$APP/WipiEmulator"
+          file "$APP/WipiEmulator"
+          mkdir -p "$RUNNER_TEMP/ipa/Payload" "$GITHUB_WORKSPACE/dist"
+          ditto "$APP" "$RUNNER_TEMP/ipa/Payload/WipiEmulator.app"
+          cd "$RUNNER_TEMP/ipa"
+          /usr/bin/zip -qry "$GITHUB_WORKSPACE/dist/WipiEmulator.ipa" Payload
+          /usr/bin/unzip -tq "$GITHUB_WORKSPACE/dist/WipiEmulator.ipa"
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: WipiEmulator-IPA
+          path: dist/WipiEmulator.ipa
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: WipiEmulator-BuildLog
+          path: ${{ runner.temp }}/wipi-build.log
+          if-no-files-found: ignore

@@ -1,0 +1,113 @@
+use alloc::vec;
+
+use bytemuck::cast_slice;
+use encoding_rs::{CoderResult, EUC_KR};
+use jvm::{Array, ClassInstanceRef, JavaChar, Jvm, Result as JvmResult};
+use jvm_class_proto::{java_class, java_methods};
+
+use wie_jvm_support::WieJvmContext;
+
+// class com.xce.io.ByteToCharConverter
+//
+// The java.io converter API of the day, which the vendor exposed: a title declares a field of this
+// type, puts a ByteToCharEUC_KR in it and decodes its own Korean text through `convert` and `flush`
+// into a char array it already owns, instead of going through String.
+#[java_class(name = "com/xce/io/ByteToCharConverter", public, abstract)]
+pub struct ByteToCharConverter {
+    #[field(protected)]
+    buf: ClassInstanceRef<Array<i8>>,
+    #[field(protected)]
+    blen: i32,
+}
+
+#[java_methods]
+impl ByteToCharConverter {
+    #[method(constructor, public)]
+    async fn init(jvm: &Jvm, _context: &mut WieJvmContext, mut this: ClassInstanceRef<Self>) -> JvmResult<()> {
+        tracing::debug!("com.xce.io.ByteToCharConverter::<init>({this:?})");
+
+        let _: () = jvm.invoke_special(&this, "java/lang/Object", "<init>", "()V", ()).await?;
+        let buffer = jvm.instantiate_array("B", 0).await?;
+        jvm.put_field(&mut this, "com/xce/io/ByteToCharConverter", "buf", "[B", buffer).await?;
+        Ok(())
+    }
+
+    #[method(public)]
+    async fn convert(
+        jvm: &Jvm,
+        _context: &mut WieJvmContext,
+        this: ClassInstanceRef<Self>,
+        input: ClassInstanceRef<Array<i8>>,
+        input_offset: i32,
+        input_length: i32,
+        output: ClassInstanceRef<Array<JavaChar>>,
+        output_offset: i32,
+        output_length: i32,
+    ) -> JvmResult<i32>;
+
+    #[method(public)]
+    async fn get_number_of_chars(
+        jvm: &Jvm,
+        _context: &mut WieJvmContext,
+        this: ClassInstanceRef<Self>,
+        input: ClassInstanceRef<Array<i8>>,
+        offset: i32,
+        length: i32,
+    ) -> JvmResult<i32>;
+
+    #[method(public)]
+    async fn flush(
+        jvm: &Jvm,
+        _context: &mut WieJvmContext,
+        this: ClassInstanceRef<Self>,
+        output: ClassInstanceRef<Array<u16>>,
+        offset: i32,
+        capacity: i32,
+    ) -> JvmResult<i32> {
+        tracing::debug!("com.xce.io.ByteToCharConverter::flush({this:?}, {output:?}, {offset}, {capacity})");
+
+        Self::decode(jvm, this, &[], output, offset, capacity, true).await
+    }
+
+    pub async fn decode(
+        jvm: &Jvm,
+        mut this: ClassInstanceRef<Self>,
+        input: &[i8],
+        mut output: ClassInstanceRef<Array<u16>>,
+        offset: i32,
+        capacity: i32,
+        last: bool,
+    ) -> JvmResult<i32> {
+        if output.is_null() {
+            return Err(jvm.exception("java/lang/NullPointerException", "output is null").await);
+        }
+        let output_length = jvm.array_length(&output).await? as i32;
+        if offset < 0 || capacity < 0 || offset > output_length - capacity {
+            return Err(jvm.exception("java/lang/IndexOutOfBoundsException", "Invalid output range").await);
+        }
+
+        let buffer: ClassInstanceRef<Array<i8>> = jvm.get_field(&this, "com/xce/io/ByteToCharConverter", "buf", "[B").await?;
+        let length: i32 = jvm.get_field(&this, "com/xce/io/ByteToCharConverter", "blen", "I").await?;
+        let mut bytes = jvm.load_array(&buffer, 0, length as usize).await?;
+        bytes.extend_from_slice(input);
+        let mut chars = vec![0; (capacity as usize).min(bytes.len())];
+        let mut decoder = EUC_KR.new_decoder_without_bom_handling();
+        let (result, mut read, written, _) = decoder.decode_to_utf16(cast_slice(&bytes), &mut chars, last);
+        if !last || result == CoderResult::OutputFull {
+            let (_, _, pending, _) = decoder.decode_to_utf16(&[], &mut [0; 2], true);
+            if pending != 0 {
+                // EUC-KR can retain one consumed byte; keep it in guest memory before dropping the decoder.
+                read -= 1;
+            }
+        }
+
+        let remaining = &bytes[read..];
+        let mut buffer = jvm.instantiate_array("B", remaining.len()).await?;
+        jvm.store_array(&mut buffer, 0, remaining.iter().copied()).await?;
+        jvm.put_field(&mut this, "com/xce/io/ByteToCharConverter", "buf", "[B", buffer).await?;
+        jvm.put_field(&mut this, "com/xce/io/ByteToCharConverter", "blen", "I", remaining.len() as i32)
+            .await?;
+        jvm.store_array(&mut output, offset as usize, chars.into_iter().take(written)).await?;
+        Ok(written as i32)
+    }
+}

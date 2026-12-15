@@ -10,6 +10,7 @@ const ARRAY_SLOTS: u32 = 0x0017527c;
 const TABLE_ROOT: u32 = 0x0017762c;
 const FLAGS_ROOT: u32 = 0x00177630;
 const SIZES_ROOT: u32 = 0x00177634;
+const ARRAY_BYTES: u32 = (COUNT * 2) as u32;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot { pub address: u32, pub values: Vec<u32> }
@@ -41,9 +42,10 @@ fn resolve(memory: &dyn GuestMemory, ranges: &[Range<u32>], field: u32) -> Optio
         3..=5 => {
             let table = root(memory, ranges, TABLE_ROOT, 0x0017eb20)?;
             let flags = root(memory, ranges, FLAGS_ROOT, 0x0017e308)?;
-            let sizes_slot = root(memory, ranges, SIZES_ROOT, 0x00180b20)?;
-            let sizes = word(memory, ranges, sizes_slot)?;
-            if sizes == 0 { return None; }
+            // This root identifies a table, not an indirect pointer to a table.
+            // Its first word can be zero. Validate the actual allocation's size
+            // header instead; no speculative dereference or fixed heap address.
+            root(memory, ranges, SIZES_ROOT, 0x00180b20)?;
             let mut arrays = [0u32; 5];
             for (i, r) in ARRAY_ROOTS.iter().enumerate() {
                 let slot = root(memory, ranges, *r, ARRAY_SLOTS + 4 * i as u32)?;
@@ -51,15 +53,17 @@ fn resolve(memory: &dyn GuestMemory, ranges: &[Range<u32>], field: u32) -> Optio
                 if !(1..=2047).contains(&handle) { return None; }
                 let mut active = [0];
                 bytes(memory, ranges, flags.checked_add(handle)?, &mut active)?;
-                if active[0] == 0 || word(memory, ranges, sizes.checked_add(handle * 4)?)? != (COUNT * 2) as u32 { return None; }
+                if active[0] != 1 { return None; }
                 let entry = word(memory, ranges, table.checked_add(handle * 4)?)?;
-                if entry == 0 { return None; }
+                if entry < 0x4000_0000 { return None; }
                 let block = word(memory, ranges, entry)?;
-                if block == 0 { return None; }
+                // The handle entry points to its adjacent allocation header.
+                // Validate the observed allocator layout before reading the payload.
+                if block != entry.checked_add(4)? || word(memory, ranges, block)? != ARRAY_BYTES { return None; }
                 let address = block.checked_add(8)?;
-                // WIPI allocator payloads must be in the guest heap, not the image.
-                if address < 0x4000_0000 || address % 2 != 0 || !contains(ranges, address, COUNT * 2) { return None; }
-                if arrays[..i].iter().any(|&a| a.abs_diff(address) < (COUNT * 2) as u32) { return None; }
+                // Require the entire header and payload to be mapped guest heap.
+                if address % 2 != 0 || !contains(ranges, entry, 12 + ARRAY_BYTES as usize) { return None; }
+                if arrays[..i].iter().any(|&a| a.abs_diff(address) < ARRAY_BYTES + 12) { return None; }
                 arrays[i] = address;
             }
             Some(arrays[match field { 3 => 0, 4 => 1, _ => 4 }])
@@ -125,16 +129,16 @@ mod tests {
         fn put(&mut self, address: u32, value: u32) { self.write_bytes(address, &value.to_le_bytes()).unwrap(); }
         fn fixture() -> Self {
             let mut m = Self::default();
-            for (r, a) in [(MONEY_ROOT,MONEY),(0x17667c,0x17d720),(0x1767b4,0x17d580),(TABLE_ROOT,0x17eb20),(FLAGS_ROOT,0x17e308),(SIZES_ROOT,0x180b20),(0x180b20,0x40000000)] { m.put(r,a); }
+            for (r, a) in [(MONEY_ROOT,MONEY),(0x17667c,0x17d720),(0x1767b4,0x17d580),(TABLE_ROOT,0x17eb20),(FLAGS_ROOT,0x17e308),(SIZES_ROOT,0x180b20),(0x180b20,0)] { m.put(r,a); }
             m.put(MONEY,1235); m.put(0x17d720,302); m.put(0x17d580,305);
             for (i, r) in ARRAY_ROOTS.iter().enumerate() {
-                let handle = i as u32 + 1;
+                let handle = i as u32 + 325;
                 let slot = ARRAY_SLOTS + i as u32 * 4;
                 let entry = 0x40004000 + i as u32 * 0x400;
                 m.put(*r,slot); m.put(slot,handle);
                 m.write_bytes(0x17e308+handle,&[1]).unwrap();
-                m.put(0x40000000+handle*4,196);
                 m.put(0x17eb20+handle*4,entry); m.put(entry,entry+4);
+                m.put(entry+4, ARRAY_BYTES);
                 m.write_bytes(entry+12,&[0;196]).unwrap();
             }
             m.writes=0; m
@@ -157,7 +161,13 @@ mod tests {
         assert_eq!(read(&m,3).unwrap().values,vec![90;98]);
         assert_eq!(read(&m,4).unwrap().values,vec![0;98]);
         assert_eq!(read(&m,5).unwrap().values,vec![0;98]);
-        m.put(0x40000004,194);
+        m.put(0x40004004,194);
+        assert!(read(&m,3).is_none());
+        m.put(0x40004004, ARRAY_BYTES);
+        m.write_bytes(0x17e308+325,&[0]).unwrap();
+        assert!(read(&m,3).is_none());
+        m.write_bytes(0x17e308+325,&[1]).unwrap();
+        m.put(0x17eb20+326*4,0x40004000); // overlapping allocations
         assert!(read(&m,3).is_none());
         m.put(MONEY+4,1); assert!(read(&m,0).is_none());
     }

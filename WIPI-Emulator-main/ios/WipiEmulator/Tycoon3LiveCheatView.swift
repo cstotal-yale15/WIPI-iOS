@@ -163,8 +163,8 @@ struct Tycoon3LiveCheatView: View {
         _ = read("money_high_word", 0x0017a6e4)
         let table = read("table_root", 0x0017762c)
         let flags = read("flags_root", 0x00177630)
-        let sizesSlot = read("sizes_root", 0x00177634)
-        let sizes = sizesSlot == 0x00180b20 ? read("sizes_pointer", 0x00180b20) : nil
+        let sizes = read("sizes_root", 0x00177634)
+        if sizes == 0x00180b20 { _ = read("sizes_first_word", 0x00180b20) }
         for i in 0..<5 {
             let tag = "array_\(i)"
             let root = UInt32(0x001768f0 + 4 * i)
@@ -172,7 +172,7 @@ struct Tycoon3LiveCheatView: View {
             guard read(tag + "_root", root) == slot,
                   let handle = read(tag + "_handle", slot), (1...2047).contains(handle) else { continue }
             if flags == 0x0017e308 { _ = read(tag + "_active", 0x0017e308 + handle, 1) }
-            if let sizes = sizes, (0x40000000..<0x50000000).contains(sizes) || (0x00100000..<0x00190000).contains(sizes) {
+            if let sizes = sizes, sizes == 0x00180b20 {
                 _ = read(tag + "_size", sizes + handle * 4)
             }
             guard table == 0x0017eb20,
@@ -212,7 +212,7 @@ struct Tycoon3LiveCheatView: View {
         DispatchQueue.global(qos: .userInitiated).async {
             let found = Self.readAll()
             let logged = Self.log("read", after: found)
-            let diagnosticLogged = found.count == 6 || Self.logEmployeeLocator()
+            let diagnosticLogged = Self.logEmployeeLocator()
             DispatchQueue.main.async {
                 snapshots = found; working = false
                 message = "\(found.count)/6개 항목 주소 확인. 현재 값 대조 후 적용하세요." + (logged ? "" : " 로그 저장 실패.") + (diagnosticLogged ? "" : " 직원 진단 로그 저장 실패.")

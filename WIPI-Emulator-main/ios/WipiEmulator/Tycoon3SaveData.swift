@@ -117,14 +117,20 @@ struct Tycoon3SaveStore {
         try data.write(to: file, options: .atomic)
         guard try Data(contentsOf: file) == data else { throw Tycoon3SaveData.Failure.unsafePath }
     }
-    func commit(original: Tycoon3SaveData, modified: Tycoon3SaveData) throws {
+    func commit(original: Tycoon3SaveData, modified: Tycoon3SaveData, progress: (String) -> Void = { _ in }) throws {
+        progress("locate")
         let url = try locate()
+        progress("compare_original")
         guard try read(url).bytes == original.bytes else { throw Tycoon3SaveData.Failure.changed }
         guard original.bytes.count == modified.bytes.count else { throw Tycoon3SaveData.Failure.invalidLayout }
         guard original.bytes != modified.bytes else { throw Tycoon3SaveData.Failure.noChanges }
+        progress("backup")
         try backup(original.bytes)
+        progress("atomic_write")
         try modified.bytes.write(to: url, options: .atomic)
+        progress("verify_disk")
         guard try read(url).bytes == modified.bytes else { throw Tycoon3SaveData.Failure.changed }
+        progress("verified")
     }
     func restoreLatest(original: Tycoon3SaveData) throws -> Tycoon3SaveData {
         guard fm.fileExists(atPath: backups.path) else { throw Tycoon3SaveData.Failure.noBackup }

@@ -61,7 +61,16 @@ private func widthLabel(_ width: Int) -> String {
 }
 
 /// 게임 한 판(세션) 동안의 치트 상태. 화면을 닫았다 열어도 검색 진행이 유지된다.
+struct Tycoon3FrozenMoney {
+    let address: UInt32
+    let value: UInt32
+}
+
 final class CheatModel: ObservableObject {
+    // Session-only state; never persist an active native memory freeze.
+    @Published var tycoon3FrozenMoney: Tycoon3FrozenMoney?
+    @Published var tycoon3Working = false
+    @Published var tycoon3Blocked = false
     /// 화면에 보여 줄 검색 후보 수
     static let resultLimit = 50
     /// 코어가 보관하는 후보 수 상한 (wipi_core::cheat::MAX_CANDIDATES)
@@ -108,6 +117,9 @@ final class CheatModel: ObservableObject {
             DispatchQueue.main.async { then(result) }
         }
     }
+
+    // Dedicated cheats share the same serial queue as the generic editor.
+    func runTycoon3Job(_ work: @escaping () -> Void) { queue.async { work() } }
 
     func search(value: UInt32, width: Int, refine: Bool) {
         busy = true
@@ -362,10 +374,11 @@ struct CheatView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("action_done") { dismiss() }
+                    Button("action_done") { dismiss() }.disabled(model.tycoon3Working)
                 }
             }
         }
+        .interactiveDismissDisabled(model.tycoon3Working)
         .onAppear { model.refresh() }
     }
 
@@ -373,108 +386,116 @@ struct CheatView: View {
         Form {
             if tycoon3Profile != nil {
                 Section("게임 전용 치트") {
-                    NavigationLink("짜요3 인게임 치트") { Tycoon3LiveCheatView() }
-                        .disabled(model.busy || model.watching != nil || model.saved.contains(where: { $0.frozen }))
-                    Text("기존 메모리 추적 및 값 고정을 중지한 뒤 사용하세요.").font(.footnote)
+                    NavigationLink("짜요3 인게임 치트") { Tycoon3LiveCheatView(model: model) }
+                        .disabled(model.busy || model.tycoon3Working || model.watching != nil || model.saved.contains(where: { $0.frozen }))
+                    if let frozen = model.tycoon3FrozenMoney {
+                        Text("짜요3 소지금 고정 중: \(frozen.value). 전용 메뉴에서 해제할 수 있습니다.").font(.footnote)
+                    } else {
+                        Text("일반 메모리 추적 및 값 고정을 중지한 뒤 사용하세요.").font(.footnote)
+                    }
                 }
             }
-            Section {
-                TextField("cheat_value", text: $valueText)
-                    .keyboardType(.numbersAndPunctuation)
-                Picker("cheat_value", selection: $width) {
-                    Text("cheat_width_auto").tag(0)
-                    ForEach([4, 2, 1], id: \.self) { Text(verbatim: widthLabel($0)).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                HStack {
-                    Button("cheat_new_search") { search(refine: false) }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(parseCheatValue(valueText) == nil || model.busy)
-                    Button("cheat_refine") { search(refine: true) }
-                        .buttonStyle(.bordered)
-                        .disabled(parseCheatValue(valueText) == nil || model.busy || (model.matchCount ?? 0) == 0)
-                }
-                status
-            } header: {
-                Text("cheat_search_header")
-            } footer: {
-                Text("cheat_howto")
-            }
-
-            if !model.results.isEmpty {
+            if model.tycoon3FrozenMoney != nil || model.tycoon3Blocked {
+                Section { Text("전용 치트 고정 중이거나 메모리 복원 실패 상태에서는 일반 메모리 편집을 사용할 수 없습니다.").font(.footnote) }
+            } else {
                 Section {
-                    ForEach(model.results) { result in
-                        HStack {
-                            VStack(alignment: .leading) {
-                                Text(verbatim: String(format: "0x%08X", result.address))
-                                Text(verbatim: widthLabel(result.width))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                    TextField("cheat_value", text: $valueText)
+                        .keyboardType(.numbersAndPunctuation)
+                    Picker("cheat_value", selection: $width) {
+                        Text("cheat_width_auto").tag(0)
+                        ForEach([4, 2, 1], id: \.self) { Text(verbatim: widthLabel($0)).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    HStack {
+                        Button("cheat_new_search") { search(refine: false) }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(parseCheatValue(valueText) == nil || model.busy)
+                        Button("cheat_refine") { search(refine: true) }
+                            .buttonStyle(.bordered)
+                            .disabled(parseCheatValue(valueText) == nil || model.busy || (model.matchCount ?? 0) == 0)
+                    }
+                    status
+                } header: {
+                    Text("cheat_search_header")
+                } footer: {
+                    Text("cheat_howto")
+                }
+
+                if !model.results.isEmpty {
+                    Section {
+                        ForEach(model.results) { result in
+                            HStack {
+                                VStack(alignment: .leading) {
+                                    Text(verbatim: String(format: "0x%08X", result.address))
+                                    Text(verbatim: widthLabel(result.width))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Text(verbatim: cheatValueText(result.value, width: result.width))
+                                Button {
+                                    model.add(result)
+                                } label: {
+                                    Image(systemName: model.isSaved(result.address) ? "checkmark" : "plus.circle")
+                                        .font(.title3)
+                                        .frame(width: 44, height: 32)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.borderless)
+                                .disabled(model.isSaved(result.address))
+                                .accessibilityLabel(Text("cheat_add"))
                             }
-                            Spacer()
-                            Text(verbatim: cheatValueText(result.value, width: result.width))
-                            Button {
-                                model.add(result)
-                            } label: {
-                                Image(systemName: model.isSaved(result.address) ? "checkmark" : "plus.circle")
-                                    .font(.title3)
-                                    .frame(width: 44, height: 32)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.borderless)
-                            .disabled(model.isSaved(result.address))
-                            .accessibilityLabel(Text("cheat_add"))
+                            .font(.body.monospaced())
                         }
+                    }
+                }
+
+                Section {
+                    TextField("cheat_manual_address", text: $addressText)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
                         .font(.body.monospaced())
+                    Picker("cheat_value", selection: $addressWidth) {
+                        ForEach([1, 2, 4], id: \.self) { Text(verbatim: widthLabel($0)).tag($0) }
                     }
-                }
-            }
-
-            Section {
-                TextField("cheat_manual_address", text: $addressText)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .font(.body.monospaced())
-                Picker("cheat_value", selection: $addressWidth) {
-                    ForEach([1, 2, 4], id: \.self) { Text(verbatim: widthLabel($0)).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                Button("cheat_manual_add") {
-                    if let address = parseCheatAddress(addressText) {
-                        model.addAddress(address, width: addressWidth)
+                    .pickerStyle(.segmented)
+                    Button("cheat_manual_add") {
+                        if let address = parseCheatAddress(addressText) {
+                            model.addAddress(address, width: addressWidth)
+                        }
                     }
+                    .disabled(model.busy || (parseCheatAddress(addressText).map { model.isSaved($0) } ?? true))
+                    if model.manualAddressError {
+                        Text("cheat_manual_error").foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("cheat_manual_header")
+                } footer: {
+                    Text("cheat_manual_footer")
                 }
-                .disabled(model.busy || (parseCheatAddress(addressText).map { model.isSaved($0) } ?? true))
-                if model.manualAddressError {
-                    Text("cheat_manual_error").foregroundStyle(.secondary)
-                }
-            } header: {
-                Text("cheat_manual_header")
-            } footer: {
-                Text("cheat_manual_footer")
-            }
 
-            Section("메모리 접근 추적 / 내보내기") {
-                if let watch = model.watching {
-                    Text("추적 중: \(watch.name.isEmpty ? String(format: "0x%08X", watch.address) : watch.name)")
-                    Button("추적 종료 및 JSON 저장") { model.exportWatch() }.disabled(model.busy)
+                Section("메모리 접근 추적 / 내보내기") {
+                    if let watch = model.watching {
+                        Text("추적 중: \(watch.name.isEmpty ? String(format: "0x%08X", watch.address) : watch.name)")
+                        Button("추적 종료 및 JSON 저장") { model.exportWatch() }.disabled(model.busy)
+                    }
+                    Button("현재 값 새로고침") { model.refresh() }.disabled(model.busy)
+                    Button("저장 치트 목록 JSON 저장") { model.exportCheats() }.disabled(model.saved.isEmpty || model.busy)
+                    DebugLogArchiveControls().disabled(model.busy)
+                    if !model.diagnosticMessage.isEmpty { Text(model.diagnosticMessage).font(.footnote) }
+                    Text("고정 주소 치트는 게임 재실행 후 실제 값이 맞는지 확인하세요.").font(.footnote)
+                    Text("추적 중에는 인터프리터로 전환되어 느려질 수 있습니다. 로그는 기기에만 저장되며 공개 저장소에 업로드하지 마세요.").font(.footnote)
                 }
-                Button("현재 값 새로고침") { model.refresh() }.disabled(model.busy)
-                Button("저장 치트 목록 JSON 저장") { model.exportCheats() }.disabled(model.saved.isEmpty || model.busy)
-                DebugLogArchiveControls().disabled(model.busy)
-                if !model.diagnosticMessage.isEmpty { Text(model.diagnosticMessage).font(.footnote) }
-                Text("고정 주소 치트는 게임 재실행 후 실제 값이 맞는지 확인하세요.").font(.footnote)
-                Text("추적 중에는 인터프리터로 전환되어 느려질 수 있습니다. 로그는 기기에만 저장되며 공개 저장소에 업로드하지 마세요.").font(.footnote)
-            }
-            Section {
-                ForEach(model.saved) { cheat in
-                    SavedCheatRow(model: model, cheat: cheat)
+                Section {
+                    ForEach(model.saved) { cheat in
+                        SavedCheatRow(model: model, cheat: cheat)
+                    }
+                    .onDelete { model.remove(at: $0) }
+                } header: {
+                    Text("cheat_saved_header")
+                } footer: {
+                    Text(LocalizedStringKey(model.saved.isEmpty ? "cheat_saved_empty" : "cheat_saved_footer"))
                 }
-                .onDelete { model.remove(at: $0) }
-            } header: {
-                Text("cheat_saved_header")
-            } footer: {
-                Text(LocalizedStringKey(model.saved.isEmpty ? "cheat_saved_empty" : "cheat_saved_footer"))
             }
         }
     }

@@ -18,7 +18,7 @@ private enum LiveField: UInt32, CaseIterable, Identifiable {
     var count: Int { employee ? 98 : 1 }
     var maximum: UInt32 { switch self { case .intelligence, .stamina: return 400; case .salary: return 32767; default: return 65535 } }
 }
-private struct LiveSnapshot: Codable {
+private struct LiveSnapshot: Codable, Equatable {
     let address: UInt32
     let values: [UInt32]
     static func read(_ field: LiveField) -> Self? {
@@ -35,70 +35,136 @@ private struct LiveSnapshot: Codable {
         }
     }
 }
-private struct LiveReport: Codable {
-    let schema: Int
-    let operation: String
-    let field: String?
-    let employeeIndex: Int32?
-    let requested: UInt32?
-    let result: UInt32?
-    let before: [String: LiveSnapshot]
-    let after: [String: LiveSnapshot]
-    enum CodingKeys: String, CodingKey { case schema, operation, field, employeeIndex, requested, result, before, after }
+// The game is paused throughout these operations. Keep the existing Rust
+// per-field compare/write/readback guard; do not bypass it for batch edits.
+private struct LiveEdit {
+    let field: LiveField
+    let original: LiveSnapshot
+    let index: Int32
+    let value: UInt32
+}
+private struct LiveBatchResult {
+    var applied: [LiveField] = []
+    var failed: LiveField?
+    var code: UInt32 = 1
+}
+private enum LiveBatch {
+    static func run(_ edits: [LiveEdit], read: (LiveField) -> LiveSnapshot? = LiveSnapshot.read,
+                    write: (LiveEdit) -> UInt32 = { $0.original.apply($0.field, index: $0.index, value: $0.value) }) -> LiveBatchResult {
+        // Check every requested field before any write. The existing Rust API
+        // also verifies the original address and the full array at each write.
+        for edit in edits {
+            guard read(edit.field) == edit.original else {
+                return LiveBatchResult(failed: edit.field, code: 0)
+            }
+        }
+        var outcome = LiveBatchResult()
+        for edit in edits {
+            let code = write(edit)
+            guard code == 1 else {
+                outcome.failed = edit.field; outcome.code = code
+                break
+            }
+            outcome.applied.append(edit.field)
+        }
+        return outcome
+    }
+}
+
+// The game uses a 64-bit balance. The existing guarded locator supports
+// the low word only after checking the high word is zero. Freeze both words
+// (two existing 4-byte slots) before resuming the guest; no Rust changes.
+private enum LiveMoneyFreeze {
+    static func start(_ original: LiveSnapshot,
+                      read: () -> LiveSnapshot? = { LiveSnapshot.read(.money) },
+                      freeze: (UInt32, UInt32) -> Bool = { WipiCore.cheatFreeze(address: $0, width: 4, value: $1) },
+                      unfreeze: (UInt32) -> Void = { WipiCore.cheatUnfreeze(address: $0) }) -> Bool {
+        guard original.values.count == 1, original.address <= UInt32.max - 4,
+              read() == original else { return false }
+        guard freeze(original.address, original.values[0]) else { return false }
+        guard freeze(original.address + 4, 0), read() == original else {
+            unfreeze(original.address); unfreeze(original.address + 4)
+            return false
+        }
+        return true
+    }
+    static func stop(_ address: UInt32) {
+        WipiCore.cheatUnfreeze(address: address)
+        WipiCore.cheatUnfreeze(address: address + 4)
+    }
 }
 
 /// Accessed only from the paused, exact-package-hash-gated game cheat menu.
 struct Tycoon3LiveCheatView: View {
+    @ObservedObject var model: CheatModel
     @State private var snapshots: [LiveField: LiveSnapshot] = [:]
     @State private var inputs: [LiveField: String] = [:]
-    @State private var working = false
-    @State private var checkedValues = false
     @State private var allEmployees = false
     @State private var employeeIndex = 0
-    @State private var pending: LiveField?
-    @State private var confirm = false
     @State private var message = "게임 데이터를 불러온 뒤 현재 수치를 확인하세요."
-    @State private var blocked = false
+    @FocusState private var focused: LiveField?
 
+    private var working: Bool { model.tycoon3Working }
+    private var blocked: Bool { model.tycoon3Blocked }
+    private var frozen: Tycoon3FrozenMoney? { model.tycoon3FrozenMoney }
+    private var selectedFields: [LiveField] {
+        LiveField.allCases.filter { !(inputs[$0] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+    private var invalidFields: [LiveField] {
+        selectedFields.filter { snapshots[$0] == nil || number($0) == nil || ($0 == .money && frozen != nil) }
+    }
     var body: some View {
         Form {
-            Section("주소 자동 탐색 (테스트)") {
-                Text("게임을 불러온 뒤 사용하세요. 소지금은 두 실행 로그에서 확인되었습니다. 명성·신뢰·직원 배열은 저장/불러오기 코드에서 찾은 주소이며 실기기 검증 전입니다.").font(.footnote)
-                Button("현재 메모리 다시 읽기") { reload() }.disabled(working || blocked)
-                Text(message).font(.footnote)
+            Section("메모리 상태") {
+                Text("\(snapshots.count)/6개 항목 주소 확인. 빈 칸은 변경하지 않습니다.").font(.footnote)
+                Button("현재 메모리 다시 읽기") { focused = nil; reload() }.disabled(working || blocked)
                 if working { ProgressView() }
-                Toggle("표시된 현재 수치를 게임에서 확인함", isOn: $checkedValues)
-                    .disabled(working || snapshots.isEmpty || blocked)
+                if blocked { Text("메모리 복원 확인 실패. 게임을 저장하지 말고 종료 후 다시 불러오세요.").foregroundStyle(.red) }
+                Text(message).font(.footnote)
             }
             Section("플레이어") {
                 ForEach([LiveField.money, .fame, .trust]) { field in row(field) }
+                if let frozen {
+                    Text("소지금 고정 중: \(frozen.value)").font(.headline).foregroundStyle(.green)
+                    Button("소지금 고정 해제") { focused = nil; unfreezeMoney() }.disabled(working)
+                } else {
+                    Button("현재 소지금으로 고정") { focused = nil; freezeMoney() }
+                        .disabled(working || blocked || snapshots[.money] == nil || selectedFields.contains(.money))
+                }
+                Text("고정하면 게임 실행 중 매 tick 설정값으로 되돌립니다(지출 및 수입 모두 반영되지 않음). 소지금 변경이나 다른 세이브 불러오기 전에는 고정을 해제하세요. 게임 종료 시 자동 해제됩니다.").font(.footnote)
             }
             Section("직원 (98개 데이터 슬롯)") {
-                Toggle("전체 직원 일괄 변경", isOn: $allEmployees).disabled(working)
+                Toggle("전체 직원 일괄 변경", isOn: $allEmployees).disabled(working || blocked)
                     .onChange(of: allEmployees) { _ in clearEmployeeInputs() }
-                Picker("확인할 직원 번호", selection: $employeeIndex) {
-                    ForEach(0..<98, id: \.self) { i in Text("\(i + 1)번").tag(i) }
-                }.disabled(working).onChange(of: employeeIndex) { _ in clearEmployeeInputs() }
+                if !allEmployees {
+                    Picker("직원 번호", selection: $employeeIndex) {
+                        ForEach(0..<98, id: \.self) { i in Text("\(i + 1)번").tag(i) }
+                    }.disabled(working || blocked).onChange(of: employeeIndex) { _ in clearEmployeeInputs() }
+                }
                 ForEach([LiveField.intelligence, .stamina, .salary]) { field in row(field) }
-                Text("직원 번호는 게임의 내부 슬롯 순서입니다. 전체 변경에는 미고용 직원도 포함됩니다. 최초 테스트는 개별 직원 변경을 권장합니다.").font(.footnote)
+                Text(allEmployees ? "전체 변경에는 미고용 직원도 포함됩니다." : "직원 번호는 게임의 내부 슬롯 순서입니다.").font(.footnote)
             }
-            Section("로그") {
-                DebugLogArchiveControls().disabled(working)
+            Section("일괄 적용") {
+                if !invalidFields.isEmpty {
+                    Text("입력/주소 확인 필요: " + invalidFields.map(\.label).joined(separator: ", ")).foregroundStyle(.red).font(.footnote)
+                }
+                Button("입력한 항목 모두 적용 (\(selectedFields.count)개)") { focused = nil; applyAll() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(working || blocked || selectedFields.isEmpty || !invalidFields.isEmpty)
+                Text("직원 대상: " + (allEmployees ? "전체 98개 슬롯" : "직원 \(employeeIndex + 1)번")).font(.footnote)
+                Text("게임 내 저장 전까지 세이브 파일은 수정하지 않습니다.").font(.footnote)
+                Text(message).font(.footnote)
             }
+            Section("로그") { DebugLogArchiveControls().disabled(working) }
         }
         .navigationTitle("짜요3 인게임 치트")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(working)
         .interactiveDismissDisabled(working)
-        .onAppear { if snapshots.isEmpty && !working && !blocked { reload() } }
-        .alert("메모리 값을 변경하시겠습니까?", isPresented: $confirm) {
-            Button("취소", role: .cancel) { pending = nil }
-            Button("적용") { if let field = pending { apply(field) }; pending = nil }
-        } message: {
-            if let field = pending {
-                Text("\(field.label): \(inputs[field] ?? "") / \(field.employee ? (allEmployees ? "전체 98개 슬롯" : "직원 \(employeeIndex + 1)번") : "플레이어")\n게임 내 저장 전까지 세이브 파일은 수정하지 않습니다.")
-            }
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("완료") { focused = nil } }
         }
+        .onAppear { if !working && !blocked { reload() } }
     }
     private func number(_ field: LiveField) -> UInt32? {
         guard let n = UInt32((inputs[field] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)), n <= field.maximum else { return nil }
@@ -111,16 +177,11 @@ struct Tycoon3LiveCheatView: View {
                 HStack {
                     Text(field.label).font(.headline)
                     Spacer()
-                    Text("현재 \(snapshot.values[i])").monospacedDigit()
+                    Text(field.employee && allEmployees ? "현재 \(snapshot.values.min() ?? 0)~\(snapshot.values.max() ?? 0)" : "현재 \(snapshot.values[i])").monospacedDigit()
                 }
-                Text(String(format: "주소 0x%08X · %d바이트", snapshot.address + UInt32(i * (field.employee ? 2 : 4)), field.employee ? 2 : 4)).font(.caption.monospaced())
-                HStack {
-                    TextField("0~\(field.maximum)", text: Binding(get: { inputs[field] ?? "" }, set: { inputs[field] = $0 }))
-                        .keyboardType(.numberPad).disabled(working || blocked)
-                    Button("적용") { pending = field; confirm = true }
-                        .buttonStyle(.bordered)
-                        .disabled(working || blocked || !checkedValues || number(field) == nil)
-                }
+                TextField(field == .money && frozen != nil ? "고정 해제 후 변경" : "변경 안 함 (0~\(field.maximum))", text: Binding(get: { inputs[field] ?? "" }, set: { inputs[field] = $0 }))
+                    .keyboardType(.numberPad).focused($focused, equals: field)
+                    .disabled(working || blocked || (field == .money && frozen != nil))
             } else {
                 Text("\(field.label): 주소 검증 실패 / 미초기화").foregroundStyle(.secondary)
             }
@@ -128,115 +189,103 @@ struct Tycoon3LiveCheatView: View {
     }
     private func clearEmployeeInputs() {
         for field in LiveField.allCases where field.employee { inputs.removeValue(forKey: field) }
-        checkedValues = false
     }
     nonisolated private static func readAll() -> [LiveField: LiveSnapshot] {
         var result: [LiveField: LiveSnapshot] = [:]
         for field in LiveField.allCases { if let value = LiveSnapshot.read(field) { result[field] = value } }
         return result
     }
-    // Read-only diagnostics using the existing generic memory API. Never relax the Rust write guards.
-    nonisolated private static func logEmployeeLocator() -> Bool {
-        struct Probe: Codable {
-            let name: String
-            let address: UInt32
-            let width: UInt8
-            let value: UInt32?
-        }
-        struct Report: Codable {
-            let schema: Int
-            let operation: String
-            let probes: [Probe]
-        }
-        var probes: [Probe] = []
-        func read(_ name: String, _ address: UInt32, _ width: UInt8 = 4) -> UInt32? {
-            var value: UInt32 = 0
-            let end = UInt64(address) + UInt64(width)
-            let inImage = address >= 0x00100000 && end <= 0x00190000
-            let inHeap = address >= 0x40000000 && end <= 0x50000000
-            let valid = (inImage || inHeap) && address % UInt32(width) == 0
-            let result: UInt32? = valid && wipi_cheat_read(address, width, &value) ? value : nil
-            probes.append(Probe(name: name, address: address, width: width, value: result))
-            return result
-        }
-        _ = read("money_root", 0x00176b40)
-        _ = read("money_high_word", 0x0017a6e4)
-        let table = read("table_root", 0x0017762c)
-        let flags = read("flags_root", 0x00177630)
-        let sizes = read("sizes_root", 0x00177634)
-        if sizes == 0x00180b20 { _ = read("sizes_first_word", 0x00180b20) }
-        for i in 0..<5 {
-            let tag = "array_\(i)"
-            let root = UInt32(0x001768f0 + 4 * i)
-            let slot = UInt32(0x0017527c + 4 * i)
-            guard read(tag + "_root", root) == slot,
-                  let handle = read(tag + "_handle", slot), (1...2047).contains(handle) else { continue }
-            if flags == 0x0017e308 { _ = read(tag + "_active", 0x0017e308 + handle, 1) }
-            if let sizes = sizes, sizes == 0x00180b20 {
-                _ = read(tag + "_size", sizes + handle * 4)
-            }
-            guard table == 0x0017eb20,
-                  let entry = read(tag + "_entry", 0x0017eb20 + handle * 4),
-                  (0x40000000..<0x50000000).contains(entry) else { continue }
-            let block = read(tag + "_block", entry)
-            _ = read(tag + "_entry_header_size", entry + 4)
-            if let block = block, (0x40000000..<0x50000000).contains(block) {
-                _ = read(tag + "_block_header", block)
-                _ = read(tag + "_payload_first", block + 8, 2)
-                _ = read(tag + "_payload_last", block + 8 + 194, 2)
-            }
+    // Only the new batch/freeze functions are under verification. No old
+    // per-read, employee locator or save-editor diagnostic files are generated.
+    nonisolated private static func logNew(_ operation: String, fields: [String], applied: [String], failed: String?, code: UInt32, value: UInt32? = nil) -> Bool {
+        struct Report: Encodable {
+            let operation: String; let fields: [String]; let applied: [String]
+            let failed: String?; let code: UInt32; let value: UInt32?
         }
         do {
             let dir = DebugLogArchive.directory
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let url = dir.appendingPathComponent("Tycoon3_Live_EmployeeLocator_\(UUID().uuidString).json")
+            let url = dir.appendingPathComponent("Tycoon3_Live_BatchFreeze_\(UUID().uuidString).json")
             let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            try encoder.encode(Report(schema: 1, operation: "employee_locator_read_only", probes: probes)).write(to: url, options: .atomic)
-            return true
-        } catch { return false }
-    }
-    nonisolated private static func log(_ operation: String, field: LiveField? = nil, index: Int32? = nil, requested: UInt32? = nil, result: UInt32? = nil, before: [LiveField: LiveSnapshot] = [:], after: [LiveField: LiveSnapshot]) -> Bool {
-        let report = LiveReport(schema: 1, operation: operation, field: field?.label, employeeIndex: index, requested: requested, result: result, before: Dictionary(uniqueKeysWithValues: before.map { ($0.key.label, $0.value) }), after: Dictionary(uniqueKeysWithValues: after.map { ($0.key.label, $0.value) }))
-        do {
-            let dir = DebugLogArchive.directory
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let url = dir.appendingPathComponent("Tycoon3_Live_\(UUID().uuidString).json")
-            let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            try encoder.encode(report).write(to: url, options: .atomic)
+            try encoder.encode(Report(operation: operation, fields: fields, applied: applied, failed: failed, code: code, value: value)).write(to: url, options: .atomic)
             return true
         } catch { return false }
     }
     private func reload() {
         guard !working, !blocked else { return }
-        working = true; checkedValues = false; inputs = [:]
-        DispatchQueue.global(qos: .userInitiated).async {
+        model.tycoon3Working = true
+        model.runTycoon3Job { [self] in
             let found = Self.readAll()
-            let logged = Self.log("read", after: found)
-            let diagnosticLogged = Self.logEmployeeLocator()
             DispatchQueue.main.async {
-                snapshots = found; working = false
-                message = "\(found.count)/6개 항목 주소 확인. 현재 값 대조 후 적용하세요." + (logged ? "" : " 로그 저장 실패.") + (diagnosticLogged ? "" : " 직원 진단 로그 저장 실패.")
+                snapshots = found; model.tycoon3Working = false
+                message = "현재 값 읽기 완료. 바꿀 항목을 입력한 뒤 모두 적용하세요."
             }
         }
     }
-    private func apply(_ field: LiveField) {
-        guard !working, !blocked, checkedValues, let value = number(field), let original = snapshots[field] else { return }
-        let before = snapshots
-        let index: Int32 = field.employee ? (allEmployees ? -1 : Int32(employeeIndex)) : 0
-        working = true; checkedValues = false
-        DispatchQueue.global(qos: .userInitiated).async {
-            let result = original.apply(field, index: index, value: value)
+    private func applyAll() {
+        guard !working, !blocked, invalidFields.isEmpty, !selectedFields.isEmpty else { return }
+        let edits = selectedFields.compactMap { field -> LiveEdit? in
+            guard let original = snapshots[field], let value = number(field) else { return nil }
+            let index: Int32 = field.employee ? (allEmployees ? -1 : Int32(employeeIndex)) : 0
+            return LiveEdit(field: field, original: original, index: index, value: value)
+        }
+        guard edits.count == selectedFields.count else { return }
+        let activeFreeze = frozen
+        model.tycoon3Working = true
+        model.runTycoon3Job { [self] in
+            let outcome = LiveBatch.run(edits)
+            if outcome.code == 3, let activeFreeze { LiveMoneyFreeze.stop(activeFreeze.address) }
             let after = Self.readAll()
-            let logged = Self.log("apply", field: field, index: index, requested: value, result: result, before: before, after: after)
+            let logged = Self.logNew("batch_apply", fields: edits.map { $0.field.label }, applied: outcome.applied.map(\.label), failed: outcome.failed?.label, code: outcome.code)
             DispatchQueue.main.async {
-                snapshots = after; working = false; inputs[field] = nil
-                switch result {
-                case 1: message = "\(field.label) 메모리 수정 및 재읽기 성공. 게임에서 반영 여부를 확인하세요."
-                case 2: message = "쓰기 검증 실패. 기존 메모리 복원 확인."
-                case 3: message = "복원 확인 실패. 게임 내 저장하지 말고 종료 후 다시 불러오세요."; blocked = true
-                default: message = "주소 또는 원래 값이 달라 수정하지 않았습니다. 현재 값을 다시 확인하세요."
+                snapshots = after
+                for field in outcome.applied { inputs[field] = nil }
+                if let failed = outcome.failed {
+                    let reason: String
+                    switch outcome.code {
+                    case 2: reason = "쓰기 실패, 기존 값 복원 확인."
+                    case 3:
+                        reason = "복원 확인 실패. 게임을 저장하지 말고 종료하세요."
+                        model.tycoon3Blocked = true; model.tycoon3FrozenMoney = nil
+                    default: reason = "주소 또는 원래 값이 달라 적용하지 않았습니다."
+                    }
+                    message = "\(outcome.applied.count)/\(edits.count)개 적용 완료. \(failed.label)에서 중단: \(reason) 완료 항목은 유지됩니다."
+                } else {
+                    message = "\(outcome.applied.count)개 항목 일괄 적용 완료."
                 }
-                if !logged { message += " 로그 저장 실패." }
+                if !logged { message += " 진단 로그 저장 실패." }
+                model.tycoon3Working = false
+            }
+        }
+    }
+    private func freezeMoney() {
+        guard !working, !blocked, frozen == nil, !selectedFields.contains(.money), let original = snapshots[.money] else { return }
+        model.tycoon3Working = true
+        model.runTycoon3Job { [self] in
+            let success = LiveMoneyFreeze.start(original)
+            let after = Self.readAll()
+            let logged = Self.logNew("money_freeze", fields: ["소지금"], applied: success ? ["소지금"] : [], failed: success ? nil : "소지금", code: success ? 1 : 0, value: original.values[0])
+            DispatchQueue.main.async {
+                snapshots = after
+                if success { model.tycoon3FrozenMoney = Tycoon3FrozenMoney(address: original.address, value: original.values[0]) }
+                message = success ? "현재 소지금 고정 시작." : "소지금 고정 실패. 현재 값을 다시 확인하세요."
+                if !logged { message += " 진단 로그 저장 실패." }
+                model.tycoon3Working = false
+            }
+        }
+    }
+    private func unfreezeMoney() {
+        guard !working, let frozen else { return }
+        model.tycoon3Working = true
+        model.runTycoon3Job { [self] in
+            LiveMoneyFreeze.stop(frozen.address)
+            let after = Self.readAll()
+            let logged = Self.logNew("money_unfreeze", fields: ["소지금"], applied: ["소지금"], failed: nil, code: 1, value: frozen.value)
+            DispatchQueue.main.async {
+                snapshots = after; model.tycoon3FrozenMoney = nil
+                message = "소지금 고정 해제 요청 완료."
+                if !logged { message += " 진단 로그 저장 실패." }
+                model.tycoon3Working = false
             }
         }
     }

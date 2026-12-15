@@ -30,7 +30,7 @@ struct Tycoon3SaveEditor: View {
                         }
                     }
                     .disabled(pending != nil)
-                    Section("직원 능력치 (실험적)") {
+                    Section("직원 능력치") {
                         Toggle("전체 직원 98명", isOn: $allEmployees)
                             .onChange(of: allEmployees) { _ in employee = [:] }
                         if !allEmployees {
@@ -99,10 +99,8 @@ struct Tycoon3SaveEditor: View {
             guard Tycoon3Profile.match(game.gameData) != nil else { throw Tycoon3SaveData.Failure.invalidLayout }
             setSnapshot(try store.load())
             status = "저장 데이터 읽기 완료."
-            if !log("load", phases: ["verified"], original: original) { status += " 로그 저장 실패." }
         } catch {
             original = nil; status = error.localizedDescription
-            if !log("load", phases: ["load"], error: error) { status += " 로그 저장 실패." }
         }
     }
     private func parsed(_ text: String?, field: Tycoon3SaveData.Field) throws -> UInt32? {
@@ -114,8 +112,6 @@ struct Tycoon3SaveEditor: View {
     private func apply() {
         guard let original else { return }
         var phases = ["input"]
-        let requestedInputs = Dictionary(uniqueKeysWithValues: (player.merging(employee) { first, _ in first }).map { ($0.key.rawValue, String($0.value.prefix(64))) })
-        let targetSlot = allEmployees ? 0 : employeeIndex + 1
         var modified = original
         do {
             for field in Tycoon3SaveData.playerFields {
@@ -137,10 +133,8 @@ struct Tycoon3SaveEditor: View {
             setSnapshot(verified)
             phases.append("reload_verified")
             status = "치트 저장 및 파일 재검증 완료. 게임을 실행해 적용 여부를 확인하세요."
-            if !log("apply", phases: phases, original: original, intended: modified, actual: verified, inputValues: requestedInputs, targetSlot: targetSlot) { status += " 로그 저장 실패." }
         } catch {
             status = "\(phases.last ?? "input"): \(error.localizedDescription)"
-            if !log("apply", phases: phases, original: original, intended: modified, actual: try? store.load(), error: error, inputValues: requestedInputs, targetSlot: targetSlot) { status += " 로그 저장 실패." }
         }
     }
     private func restore() {
@@ -149,59 +143,9 @@ struct Tycoon3SaveEditor: View {
             let restored = try store.restoreLatest(original: original)
             setSnapshot(restored)
             status = "최근 백업 복원 완료."
-            if !log("restore", phases: ["verified"], original: original, intended: restored, actual: restored) { status += " 로그 저장 실패." }
         } catch {
             status = error.localizedDescription
-            if !log("restore", phases: ["restore"], original: original, actual: try? store.load(), error: error) { status += " 로그 저장 실패." }
         }
     }
 
-    // Only diagnostic field values and phase names, never raw save bytes or absolute paths.
-    private func log(_ operation: String, phases: [String], original: Tycoon3SaveData? = nil,
-                     intended: Tycoon3SaveData? = nil, actual: Tycoon3SaveData? = nil, error: Error? = nil,
-                     inputValues: [String: String]? = nil, targetSlot: Int? = nil) -> Bool {
-        struct Change: Encodable {
-            let field: String
-            let employeeSlot: Int?
-            let before: UInt32
-            let requested: UInt32
-            let disk: UInt32?
-        }
-        struct Report: Encodable {
-            let schema: Int
-            let operation: String
-            let phases: [String]
-            let saveSize: Int?
-            let changes: [Change]
-            let inputValues: [String: String]?
-            let targetSlot: Int? // 0 = all employees, 1...98 = individual
-            let errorDomain: String?
-            let errorCode: Int?
-            let knownError: String?
-        }
-        var changes: [Change] = []
-        if let original, let intended {
-            for field in Tycoon3SaveData.Field.allCases {
-                for i in 0..<(field.employee ? Tycoon3SaveData.employeeCount : 1) {
-                    let before = original.value(field, employee: i)
-                    let requested = intended.value(field, employee: i)
-                    if before != requested {
-                        changes.append(Change(field: field.rawValue, employeeSlot: field.employee ? i + 1 : nil,
-                                              before: before, requested: requested, disk: actual?.value(field, employee: i)))
-                    }
-                }
-            }
-        }
-        let nsError = error.map { $0 as NSError }
-        let knownError = (error as? Tycoon3SaveData.Failure)?.errorDescription
-        let report = Report(schema: 1, operation: operation, phases: phases, saveSize: original?.bytes.count,
-                            changes: changes, inputValues: inputValues, targetSlot: targetSlot, errorDomain: nsError?.domain, errorCode: nsError?.code, knownError: knownError)
-        do {
-            let dir = DebugLogArchive.directory
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            try encoder.encode(report).write(to: dir.appendingPathComponent("Tycoon3_Save_\(UUID().uuidString).json"), options: .atomic)
-            return true
-        } catch { return false }
-    }
 }

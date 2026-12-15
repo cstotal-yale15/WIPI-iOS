@@ -125,7 +125,7 @@ jobs:
                   raise SystemExit('Not a standard static archive')
           print('LOCAL_RUST_MANIFEST_OK', m.get('rustc_version'))
           PYVERIFY
-          xcrun lipo -verify_arch arm64 "$STAGE/libwipi_ios.a"
+          xcrun lipo "$STAGE/libwipi_ios.a" -verify_arch arm64
           LIB="WIPI-Emulator-main/rust/target/aarch64-apple-ios/release-ios/libwipi_ios.a"
           mkdir -p "$(dirname "$LIB")"
           cp "$STAGE/libwipi_ios.a" "$LIB"

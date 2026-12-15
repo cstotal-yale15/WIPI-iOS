@@ -142,9 +142,9 @@ jobs:
           LIB="../rust/target/aarch64-apple-ios/release-ios/libwipi_ios.a"
           if [ "$BUILD_MODE" = "local" ]; then
             test -s "$LIB"
-            xcrun lipo -verify_arch arm64 "$LIB"
+            xcrun lipo "$LIB" -verify_arch arm64
             printf '%s\n' '#!/bin/sh' 'set -e' 'test -s "$SRCROOT/../rust/target/aarch64-apple-ios/release-ios/libwipi_ios.a"' 'echo "LOCAL_RUST_REUSED: Cargo skipped"' > build_rust.sh
-          elif [ "$RUST_LIB_CACHE_HIT" = "true" ] && [ -s "$LIB" ] && xcrun lipo -verify_arch arm64 "$LIB"; then
+          elif [ "$RUST_LIB_CACHE_HIT" = "true" ] && [ -s "$LIB" ] && xcrun lipo "$LIB" -verify_arch arm64; then
             echo "Rust static library cache HIT; skipping Rust compilation"
             # Only this ephemeral runner's script is changed, not the repository.
             printf '%s\n' '#!/bin/sh' 'set -e' 'test -s "$SRCROOT/../rust/target/aarch64-apple-ios/release-ios/libwipi_ios.a"' 'echo "Reusing cached Rust static library"' > build_rust.sh

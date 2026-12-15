@@ -46,7 +46,7 @@ struct Tycoon3SaveEditor: View {
                         ForEach(Tycoon3SaveData.employeeFields) { field in
                             input(field, values: $employee)
                         }
-                        Text("빈 칸은 변경하지 않습니다. 전체 설정은 미고용 직원을 포함합니다. 지력·체력은 0~400, 급여는 0~65,535로 제한합니다. 실제 게임의 허용 범위는 미확정입니다.")
+                        Text("빈 칸은 변경하지 않습니다. 전체 설정은 미고용 직원을 포함합니다. 지력·체력은 0~32,767, 급여는 0~65,535로 제한합니다. 실제 게임의 허용 범위는 미확정입니다.")
                             .font(.footnote)
                     }
                     .disabled(pending != nil)

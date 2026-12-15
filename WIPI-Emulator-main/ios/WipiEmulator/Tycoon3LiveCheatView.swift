@@ -16,7 +16,7 @@ private enum LiveField: UInt32, CaseIterable, Identifiable {
     }
     var employee: Bool { rawValue >= 3 }
     var count: Int { employee ? 98 : 1 }
-    var maximum: UInt32 { switch self { case .intelligence, .stamina: return 400; case .salary: return 32767; default: return 65535 } }
+    var maximum: UInt32 { switch self { case .intelligence, .stamina: return 32767; case .salary: return 32767; default: return 65535 } }
 }
 private struct LiveSnapshot: Codable, Equatable {
     let address: UInt32

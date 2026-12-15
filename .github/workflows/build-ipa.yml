@@ -1,8 +1,6 @@
 name: Build WIPI IPA and Release
 
 on:
-  push:
-    branches: [main, master]
   workflow_dispatch:
     inputs:
       mode:

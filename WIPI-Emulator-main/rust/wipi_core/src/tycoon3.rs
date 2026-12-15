@@ -16,7 +16,7 @@ const ARRAY_BYTES: u32 = (COUNT * 2) as u32;
 pub struct Snapshot { pub address: u32, pub values: Vec<u32> }
 
 pub fn count(field: u32) -> Option<usize> { match field { 0..=2 => Some(1), 3..=5 => Some(COUNT), _ => None } }
-fn maximum(field: u32) -> u32 { match field { 3 | 4 => 400, 5 => 32767, _ => 65535 } }
+fn maximum(field: u32) -> u32 { match field { 3 | 4 => 32767, 5 => 32767, _ => 65535 } }
 fn contains(ranges: &[Range<u32>], address: u32, size: usize) -> bool {
     address.checked_add(size as u32).is_some_and(|end| ranges.iter().any(|r| r.start <= address && end <= r.end))
 }

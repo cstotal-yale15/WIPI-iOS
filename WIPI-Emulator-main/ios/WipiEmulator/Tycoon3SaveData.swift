@@ -42,8 +42,8 @@ struct Tycoon3SaveData {
         }
         var employee: Bool { self == .intelligence || self == .stamina || self == .salary }
         var width: Int { employee ? 2 : 4 }
-        // Ability ceiling is conservative: highest observed value in the supplied saves, not a proven game limit.
-        var maximum: UInt32 { self == .intelligence || self == .stamina ? 400 : 65535 }
+        // Ability ceiling is user-selected signed 16-bit maximum, not a proven game limit.
+        var maximum: UInt32 { self == .intelligence || self == .stamina ? 32767 : 65535 }
     }
     static let employeeCount = 98
     static let playerFields: [Field] = [.money, .fame, .trust]

@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "build = IPA / probe = test all macOS runner allocations"
+        description: "build = normal IPA / local = prebuilt Rust IPA / probe = runner test"
         type: choice
-        options: [build, probe]
+        options: [build, local, probe]
         default: build
         required: true
       runner:
@@ -37,6 +37,7 @@ jobs:
           persist-credentials: false
 
       - name: Prepare Rust and toolchain fingerprint
+        if: ${{ inputs.mode != 'local' }}
         id: toolchain
         run: |
           set -euo pipefail
@@ -72,6 +73,7 @@ jobs:
           xcodegen --version
 
       - name: Restore Rust static library (exact source and toolchain only)
+        if: ${{ inputs.mode != 'local' }}
         id: rustlib
         uses: actions/cache/restore@v4
         with:
@@ -79,7 +81,7 @@ jobs:
           key: wipi-ios-lib-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.fingerprint }}-${{ hashFiles('wie/**', 'WIPI-Emulator-main/rust/**', 'WIPI-Emulator-main/ios/build_rust.sh', 'WIPI-Emulator-main/ios/project.yml') }}
 
       - name: Cache Cargo downloads
-        if: steps.rustlib.outputs.cache-hit != 'true'
+        if: ${{ inputs.mode != 'local' && steps.rustlib.outputs.cache-hit != 'true' }}
         uses: actions/cache@v4
         with:
           path: |
@@ -90,15 +92,61 @@ jobs:
           restore-keys: |
             wipi-cargo-download-v1-${{ runner.os }}-${{ runner.arch }}-
 
+      - name: Download and validate locally compiled Rust library
+        if: ${{ inputs.mode == 'local' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          STAGE="$RUNNER_TEMP/wipi-local-rust"
+          mkdir -p "$STAGE"
+          TAG="rust-local-${GITHUB_SHA}"
+          echo "Downloading $TAG for exact source commit $GITHUB_SHA"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$STAGE" \
+            --pattern 'libwipi_ios.a' --pattern 'wipi-rust-manifest.json'
+          python3 - "$STAGE" "$GITHUB_SHA" <<'PYVERIFY'
+          import hashlib, json, pathlib, sys
+          stage, commit = pathlib.Path(sys.argv[1]), sys.argv[2]
+          m = json.loads((stage / 'wipi-rust-manifest.json').read_text(encoding='utf-8-sig'))
+          for key, expected in {'schema':1, 'source_commit':commit,
+                                'target':'aarch64-apple-ios', 'profile':'release-ios',
+                                'deployment_target':'16.0', 'lto':'fat', 'opt_level':3}.items():
+              if m.get(key) != expected:
+                  raise SystemExit(f'Manifest mismatch: {key}: {m.get(key)!r} != {expected!r}')
+          lib = stage / 'libwipi_ios.a'
+          if lib.stat().st_size <= 0 or lib.stat().st_size != m.get('archive_bytes'):
+              raise SystemExit('Archive size mismatch')
+          h = hashlib.sha256()
+          with lib.open('rb') as f:
+              for block in iter(lambda: f.read(1024*1024), b''):
+                  h.update(block)
+          if h.hexdigest() != m.get('archive_sha256'):
+              raise SystemExit('Archive SHA256 mismatch')
+          with lib.open('rb') as f:
+              if f.read(8) != b'!<arch>\n':
+                  raise SystemExit('Not a standard static archive')
+          print('LOCAL_RUST_MANIFEST_OK', m.get('rustc_version'))
+          PYVERIFY
+          xcrun lipo -verify_arch arm64 "$STAGE/libwipi_ios.a"
+          LIB="WIPI-Emulator-main/rust/target/aarch64-apple-ios/release-ios/libwipi_ios.a"
+          mkdir -p "$(dirname "$LIB")"
+          cp "$STAGE/libwipi_ios.a" "$LIB"
+          echo "LOCAL_RUST_ARCHIVE_OK"
+
       - name: Generate Xcode project and build device app
         working-directory: WIPI-Emulator-main/ios
         env:
           RUST_LIB_CACHE_HIT: ${{ steps.rustlib.outputs.cache-hit }}
+          BUILD_MODE: ${{ inputs.mode || 'build' }}
         run: |
           set -euo pipefail
           test -f ../../wie/wie-wipi-c/Cargo.toml
           LIB="../rust/target/aarch64-apple-ios/release-ios/libwipi_ios.a"
-          if [ "$RUST_LIB_CACHE_HIT" = "true" ] && [ -s "$LIB" ] && xcrun lipo -verify_arch arm64 "$LIB"; then
+          if [ "$BUILD_MODE" = "local" ]; then
+            test -s "$LIB"
+            xcrun lipo -verify_arch arm64 "$LIB"
+            printf '%s\n' '#!/bin/sh' 'set -e' 'test -s "$SRCROOT/../rust/target/aarch64-apple-ios/release-ios/libwipi_ios.a"' 'echo "LOCAL_RUST_REUSED: Cargo skipped"' > build_rust.sh
+          elif [ "$RUST_LIB_CACHE_HIT" = "true" ] && [ -s "$LIB" ] && xcrun lipo -verify_arch arm64 "$LIB"; then
             echo "Rust static library cache HIT; skipping Rust compilation"
             # Only this ephemeral runner's script is changed, not the repository.
             printf '%s\n' '#!/bin/sh' 'set -e' 'test -s "$SRCROOT/../rust/target/aarch64-apple-ios/release-ios/libwipi_ios.a"' 'echo "Reusing cached Rust static library"' > build_rust.sh
@@ -124,7 +172,7 @@ jobs:
             build 2>&1 | tee "$RUNNER_TEMP/wipi-build.log"
 
       - name: Save Rust static library for subsequent builds
-        if: steps.rustlib.outputs.cache-hit != 'true'
+        if: ${{ inputs.mode != 'local' && steps.rustlib.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
           path: WIPI-Emulator-main/rust/target/aarch64-apple-ios/release-ios/libwipi_ios.a

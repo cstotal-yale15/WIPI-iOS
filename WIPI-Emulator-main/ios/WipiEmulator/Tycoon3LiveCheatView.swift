@@ -135,6 +135,66 @@ struct Tycoon3LiveCheatView: View {
         for field in LiveField.allCases { if let value = LiveSnapshot.read(field) { result[field] = value } }
         return result
     }
+    // Read-only diagnostics using the existing generic memory API. Never relax the Rust write guards.
+    nonisolated private static func logEmployeeLocator() -> Bool {
+        struct Probe: Codable {
+            let name: String
+            let address: UInt32
+            let width: UInt8
+            let value: UInt32?
+        }
+        struct Report: Codable {
+            let schema: Int
+            let operation: String
+            let probes: [Probe]
+        }
+        var probes: [Probe] = []
+        func read(_ name: String, _ address: UInt32, _ width: UInt8 = 4) -> UInt32? {
+            var value: UInt32 = 0
+            let end = UInt64(address) + UInt64(width)
+            let inImage = address >= 0x00100000 && end <= 0x00190000
+            let inHeap = address >= 0x40000000 && end <= 0x50000000
+            let valid = (inImage || inHeap) && address % UInt32(width) == 0
+            let result: UInt32? = valid && wipi_cheat_read(address, width, &value) ? value : nil
+            probes.append(Probe(name: name, address: address, width: width, value: result))
+            return result
+        }
+        _ = read("money_root", 0x00176b40)
+        _ = read("money_high_word", 0x0017a6e4)
+        let table = read("table_root", 0x0017762c)
+        let flags = read("flags_root", 0x00177630)
+        let sizesSlot = read("sizes_root", 0x00177634)
+        let sizes = sizesSlot == 0x00180b20 ? read("sizes_pointer", 0x00180b20) : nil
+        for i in 0..<5 {
+            let tag = "array_\(i)"
+            let root = UInt32(0x001768f0 + 4 * i)
+            let slot = UInt32(0x0017527c + 4 * i)
+            guard read(tag + "_root", root) == slot,
+                  let handle = read(tag + "_handle", slot), (1...2047).contains(handle) else { continue }
+            if flags == 0x0017e308 { _ = read(tag + "_active", 0x0017e308 + handle, 1) }
+            if let sizes = sizes, (0x40000000..<0x50000000).contains(sizes) || (0x00100000..<0x00190000).contains(sizes) {
+                _ = read(tag + "_size", sizes + handle * 4)
+            }
+            guard table == 0x0017eb20,
+                  let entry = read(tag + "_entry", 0x0017eb20 + handle * 4),
+                  (0x40000000..<0x50000000).contains(entry) else { continue }
+            let block = read(tag + "_block", entry)
+            _ = read(tag + "_entry_header_size", entry + 4)
+            if let block = block, (0x40000000..<0x50000000).contains(block) {
+                _ = read(tag + "_block_header", block)
+                _ = read(tag + "_payload_first", block + 8, 2)
+                _ = read(tag + "_payload_last", block + 8 + 194, 2)
+            }
+        }
+        do {
+            let dir = DebugLogArchive.directory
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let url = dir.appendingPathComponent("Tycoon3_Live_EmployeeLocator_\(UUID().uuidString).json")
+            let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try encoder.encode(Report(schema: 1, operation: "employee_locator_read_only", probes: probes)).write(to: url, options: .atomic)
+            return true
+        } catch { return false }
+    }
     nonisolated private static func log(_ operation: String, field: LiveField? = nil, index: Int32? = nil, requested: UInt32? = nil, result: UInt32? = nil, before: [LiveField: LiveSnapshot] = [:], after: [LiveField: LiveSnapshot]) -> Bool {
         let report = LiveReport(schema: 1, operation: operation, field: field?.label, employeeIndex: index, requested: requested, result: result, before: Dictionary(uniqueKeysWithValues: before.map { ($0.key.label, $0.value) }), after: Dictionary(uniqueKeysWithValues: after.map { ($0.key.label, $0.value) }))
         do {
@@ -152,9 +212,10 @@ struct Tycoon3LiveCheatView: View {
         DispatchQueue.global(qos: .userInitiated).async {
             let found = Self.readAll()
             let logged = Self.log("read", after: found)
+            let diagnosticLogged = found.count == 6 || Self.logEmployeeLocator()
             DispatchQueue.main.async {
                 snapshots = found; working = false
-                message = "\(found.count)/6개 항목 주소 확인. 현재 값 대조 후 적용하세요." + (logged ? "" : " 로그 저장 실패.")
+                message = "\(found.count)/6개 항목 주소 확인. 현재 값 대조 후 적용하세요." + (logged ? "" : " 로그 저장 실패.") + (diagnosticLogged ? "" : " 직원 진단 로그 저장 실패.")
             }
         }
     }

@@ -787,6 +787,11 @@ impl GuestMemory for ArmCore {
     fn watch_stop(&mut self) -> Option<wie_backend::WatchReport> {
         self.inner.lock().engine.watch_stop()
     }
+    fn guarded_copy_arm(&mut self, spec: wie_backend::GuardedCopySpec) -> bool {
+        self.inner.lock().engine.guarded_copy_arm(spec)
+    }
+    fn guarded_copy_cancel(&mut self) { self.inner.lock().engine.guarded_copy_cancel(); }
+    fn guarded_copy_report(&self) -> wie_backend::GuardedCopyReport { self.inner.lock().engine.guarded_copy_report() }
     fn data_ranges(&self) -> Result<Vec<Range<u32>>> {
         // A title's image is loaded below the heap; what is mapped above it belongs to the runtime.
         let mut ranges: Vec<Range<u32>> = Vec::new();

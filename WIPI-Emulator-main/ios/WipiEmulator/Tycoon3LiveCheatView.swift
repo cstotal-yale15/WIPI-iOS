@@ -155,6 +155,10 @@ struct Tycoon3LiveCheatView: View {
                 Text("게임 내 저장 전까지 세이브 파일은 수정하지 않습니다.").font(.footnote)
                 Text(message).font(.footnote)
             }
+            Section("공급 미니게임") {
+                NavigationLink("공급 미니게임 자동 성공 (검증용)") { Tycoon3SupplyCheatView(model: model) }
+                    .disabled(working || blocked)
+            }
             Section("로그") { DebugLogArchiveControls().disabled(working) }
         }
         .navigationTitle("짜요3 인게임 치트")
@@ -288,5 +292,86 @@ struct Tycoon3LiveCheatView: View {
                 model.tycoon3Working = false
             }
         }
+    }
+}
+
+
+/// The game must be paused on the active supply minigame, not its result screen.
+/// The hook affects one round only and is cleared before any later round.
+struct Tycoon3SupplyCheatView: View {
+    @ObservedObject var model: CheatModel
+    @State private var report: [UInt32] = []
+    @State private var message = "공급 미니게임 진행 중 일시정지한 뒤 사용하세요."
+    private var armed: Bool { report.count == 14 && report[1] == 1 }
+    private var ready: Bool {
+        report.count == 14 && report[13] == 1 && report[2] == 4 && report[3] == 2
+        && report[4] <= 5 && report[6] > 0 && report[6] <= 4096
+        && report[5] <= report[6] && report[7] <= 100 && report[8] == 0
+    }
+    var body: some View {
+        Form {
+            Section("공급 미니게임 자동 성공") {
+                Text("진행 중인 공급 미니게임 한 판의 최종 판정 직전에만 성공 횟수를 전체 횟수로 보정합니다. 즉시 스킵하는 기능은 아닙니다. 원래 게임의 종료·보상 처리를 사용합니다.").font(.footnote)
+                if report.count == 14 && report[13] == 1 {
+                    Text("진행 상태: \(report[3]) / 유형: \(report[4])")
+                    Text("성공 횟수: \(report[5]) / 전체: \(report[6])")
+                    Text("성공 기준: \(report[7])%")
+                    Text("결과 플래그: \(report[8])")
+                    if report[1] == 2 {
+                        Text("판정 직전 보정: \(report[10]) → \(report[11]) / \(report[12])").foregroundStyle(.green)
+                    }
+                }
+                Button("현재 상태 다시 읽기") { command(0) }.disabled(model.tycoon3Working)
+                Button(armed ? "자동 성공 예약 취소" : "이번 판 자동 성공 예약") { command(armed ? 2 : 1) }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.tycoon3Working || (!armed && !ready))
+                if model.tycoon3Working { ProgressView() }
+                Text(message).font(.footnote)
+                Text("예약 중에는 명령어 단위 검증 때문에 게임이 일시적으로 느려질 수 있습니다. 결과가 나오면 다시 메뉴를 열어 확인하세요. 게임 종료 또는 상태 이탈 시 예약이 해제됩니다.").font(.footnote)
+            }
+            Section("검증 로그") { DebugLogArchiveControls().disabled(model.tycoon3Working) }
+        }
+        .navigationTitle("공급 미니게임")
+        .navigationBarBackButtonHidden(model.tycoon3Working)
+        .interactiveDismissDisabled(model.tycoon3Working)
+        .onAppear { if !model.tycoon3Working { command(0) } }
+    }
+    private func command(_ action: UInt32) {
+        guard !model.tycoon3Working else { return }
+        model.tycoon3Working = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var values = [UInt32](repeating: UInt32.max, count: 14)
+            let ok = values.withUnsafeMutableBufferPointer { wipi_tycoon3_supply(action, $0.baseAddress, $0.count) }
+            let result = values
+            let saved = Self.log(action, ok, result)
+            DispatchQueue.main.async {
+                model.tycoon3Working = false
+                report = ok ? result : []
+                if !ok { message = "메모리 조회 실패. 게임이 일시정지 상태인지 확인하세요." }
+                else if action == 1 && result[0] != 1 { message = "예약 거부: 현재 진행 상태 또는 주소 검증 실패." }
+                else {
+                    switch result[1] {
+                    case 1: message = "자동 성공 예약됨. 게임으로 돌아가 이번 판을 끝까지 진행하세요."
+                    case 2: message = "판정 직전 보정 성공. 게임 화면의 성공 표시와 보상 지급을 확인하세요."
+                    case 3: message = "판정 직전 검증 또는 쓰기 실패. 로그를 전달해 주세요."
+                    case 4: message = "예약 취소 또는 게임 상태 이탈."
+                    default: message = ready ? "예약 가능. 이번 판 자동 성공 버튼을 누르세요." : "공급 미니게임이 실제 진행 중일 때 다시 읽어 주세요."
+                    }
+                }
+                if !saved { message += " (진단 로그 저장 실패)" }
+            }
+        }
+    }
+    nonisolated private static func log(_ action: UInt32, _ ok: Bool, _ values: [UInt32]) -> Bool {
+        let keys = ["accepted", "hook_status", "mode", "state", "subtype", "correct", "total", "threshold", "result", "hook_pc", "before", "after", "hook_total", "roots_valid"]
+        var result: [String: Any] = ["schema": 1, "action": action, "api_ok": ok]
+        for (key, value) in zip(keys, values) { result[key] = value }
+        do {
+            let dir = DebugLogArchive.directory
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let url = dir.appendingPathComponent("Tycoon3_Live_Supply_\(UUID().uuidString).json")
+            try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]).write(to: url, options: .atomic)
+            return true
+        } catch { return false }
     }
 }

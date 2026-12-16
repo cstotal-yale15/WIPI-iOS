@@ -21,7 +21,7 @@ enum DebugLogArchive {
     }
 
     static func isLogName(_ name: String) -> Bool {
-        (name.hasPrefix("Tycoon3_Stage") && name.hasSuffix(".csv")) ||
+        (name.hasPrefix("Tycoon3_Stage") && (name.hasSuffix(".csv") || name.hasSuffix(".wmem"))) ||
         (name.hasPrefix("WIPI_Graphics_") && name.hasSuffix(".txt")) ||
         (name.hasPrefix("Watch_") && name.hasSuffix(".json")) ||
         (name.hasPrefix("SavedCheats_") && name.hasSuffix(".json")) ||

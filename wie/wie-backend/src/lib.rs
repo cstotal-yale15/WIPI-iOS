@@ -71,6 +71,28 @@ pub struct WatchReport {
     pub spec: WatchSpec, pub images: Vec<Range<u32>>,
     pub reads: u64, pub writes: u64, pub accesses: Vec<WatchAccess>,
 }
+/// One-shot, data-only copy at a guarded Thumb instruction. No code is patched.
+/// While armed, the interpreter observes instruction boundaries. Guards are
+/// rechecked immediately before the copy and when starting an execution slice.
+#[derive(Clone, Debug)]
+pub struct GuardedCopySpec {
+    pub pc: u32,
+    pub instruction: u16,
+    pub source: u32,
+    pub destination: u32,
+    pub limit: u32,
+    /// (address, width, expected value), all in guest address space.
+    pub guards: Vec<(u32, u8, u32)>,
+}
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GuardedCopyReport {
+    /// 0 idle, 1 armed, 2 applied, 3 refused, 4 cancelled.
+    pub status: u32,
+    pub pc: u32,
+    pub before: u32,
+    pub after: u32,
+    pub total: u32,
+}
 /// Memory of a title that runs on an emulated CPU.
 pub trait GuestMemory: ByteRead + ByteWrite {
     /// Address ranges holding the title's own data: its loaded image and the heap blocks it has
@@ -78,6 +100,9 @@ pub trait GuestMemory: ByteRead + ByteWrite {
     fn data_ranges(&self) -> Result<Vec<Range<u32>>>;
     fn watch_start(&mut self, _spec: WatchSpec) -> bool { false }
     fn watch_stop(&mut self) -> Option<WatchReport> { None }
+    fn guarded_copy_arm(&mut self, _spec: GuardedCopySpec) -> bool { false }
+    fn guarded_copy_cancel(&mut self) {}
+    fn guarded_copy_report(&self) -> GuardedCopyReport { GuardedCopyReport::default() }
 }
 
 /// A place in a Java heap that holds an integer: a static field of a class, or a field or an

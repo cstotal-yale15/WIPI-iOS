@@ -36,6 +36,16 @@ pub extern "C" fn wipi_guarded_patch(address: u32, width: u8, expected: u32, rep
 }
 
 /// # Safety
+/// out must point to exactly 14 writable u32 values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wipi_tycoon3_supply(action: u32, out: *mut u32, count: usize) -> bool {
+    if out.is_null() || count != 14 { return false; }
+    let Some(report) = session::tycoon3_supply(action) else { return false; };
+    unsafe { std::ptr::copy_nonoverlapping(report.as_ptr(), out, count); }
+    true
+}
+
+/// # Safety
 /// out_values must point to count writable u32 values; out_address must be writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wipi_tycoon3_read(field: u32, out_address: *mut u32, out_values: *mut u32, count: usize) -> bool {

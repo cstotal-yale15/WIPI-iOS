@@ -259,6 +259,7 @@ fn with_cheats<R: Send + 'static>(job: impl FnOnce(&mut Cheats, Target) -> R + S
 
 /// 실행 중인 타이틀이 치트를 지원하는지 (KTF·LGT는 게스트 메모리, SK-VM·J2ME는 자바 힙)
 pub fn minigame_capture(stage: u32, path: PathBuf) -> bool {
+    if !SESSION.lock().unwrap().as_ref().is_some_and(|s| s.paused.load(Ordering::SeqCst)) { return false; }
     with_cheats(move |cheats, target| match target {
         Target::Memory(memory) => cheats.minigame.mark(memory, stage, &path).is_ok(),
         Target::Heap(_) => false,
@@ -276,6 +277,15 @@ pub fn guarded_patch(address: u32, width: usize, expected: u32, replacement: u32
         tracing::info!(target: "wipi_minigame", address, width, result, "guarded patch");
         result
     }).unwrap_or(false)
+}
+
+// Supply commands execute only on the paused guest's emulator thread.
+pub fn tycoon3_supply(action: u32) -> Option<[u32; 14]> {
+    if action > 2 || !SESSION.lock().unwrap().as_ref()?.paused.load(Ordering::SeqCst) { return None; }
+    with_cheats(move |_, target| match target {
+        Target::Memory(memory) => Some(crate::tycoon3::supply(memory, action)),
+        Target::Heap(_) => None,
+    }).flatten()
 }
 
 // The dedicated cheat screen is available only while the game is paused.

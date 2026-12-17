@@ -6,6 +6,7 @@ pub mod canvas;
 mod database;
 mod executor;
 mod platform;
+pub mod offline_probe;
 mod screen;
 mod storage_request;
 mod system;

@@ -4,7 +4,7 @@ use jvm::Jvm;
 use wie_backend::System;
 use wie_core_arm::{ArmCore, EmulatedFunction, EmulatedFunctionParam, ResultWriter, SvcId};
 use wie_util::{Result, WieError};
-use wie_wipi_c::{WIPICMethodBody, WIPICResult};
+use wie_wipi_c::{MethodBody, WIPICContext, WIPICMethodBody, WIPICResult};
 
 use crate::runtime::SVC_CATEGORY_WIPIC;
 use crate::runtime::svc_ids::{WIPICKernelMethodId, WIPICTableId};
@@ -57,6 +57,20 @@ impl EmulatedFunction<(), WIPICMethodResult, ()> for CMethodProxy {
     }
 }
 
+struct ProbeCallback(wie_backend::offline_probe::Callback);
+
+#[async_trait::async_trait]
+impl MethodBody<WieError> for ProbeCallback {
+    async fn call(&self, context: &mut dyn WIPICContext, _: Box<[u32]>) -> Result<WIPICResult> {
+        context.system().sleep(1).await;
+        let status = context.system().platform().offline_probe().and_then(|p| p.complete_callback(self.0));
+        if let Some(status) = status {
+            context.call_function(self.0.address, &[status, self.0.param]).await?;
+        }
+        Ok(WIPICResult { results: vec![] })
+    }
+}
+
 async fn handle_wipic_svc(core: &mut ArmCore, (system, jvm): &mut (System, Jvm), id: SvcId) -> Result<()> {
     let _frame = jvm.push_native_frame(&[]);
     let table_id = WIPICTableId::try_from(id.0 >> 16)?;
@@ -74,6 +88,22 @@ async fn handle_wipic_svc(core: &mut ArmCore, (system, jvm): &mut (System, Jvm),
         return interface::get_dll_interface(core, &mut context, ptr_name, ptr_major, ptr_minor)?.write(core, lr);
     }
 
+    if table_id == WIPICTableId::Net
+        && let Some(probe) = system.platform().offline_probe()
+        && probe.enabled()
+    {
+        // Only read the stack arguments declared for this API, not arbitrary memory.
+        let count = match function_id { 0 | 2 => 2, 1 => 0, 3 => 5, 4 | 5 | 13 | 14 | 31 | 32 => 3, 6 => 1, 30 => 6, _ => 4 };
+        let mut args = [0; 6];
+        for (i, arg) in args.iter_mut().take(count).enumerate() { *arg = core.read_param(i)?; }
+        if let Some(reply) = probe.dispatch(function_id, lr, args, core) {
+            if let Some(callback) = reply.callback {
+                let mut context = KtfWIPICContext::new(core.clone(), system.clone(), jvm.clone());
+                context.spawn(Box::new(ProbeCallback(callback)))?;
+            }
+            return WIPICMethodResult { result: WIPICResult { results: vec![reply.value] } }.write(core, lr);
+        }
+    }
     tracing::trace!("WIPIC {}:{function_id} from {lr:#x}", id.0 >> 16);
     let body = method_table::get_method_body(table_id, function_id)
         .ok_or_else(|| WieError::FatalError(alloc::format!("Unknown KTF WIPIC SVC id {:#x}", id.0)))?;

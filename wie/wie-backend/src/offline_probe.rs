@@ -43,7 +43,7 @@ fn guest_word<M: ByteRead>(memory: &M, address: u32) -> Option<u32> {
     if address == 0 || address % 4 != 0 { return None; }
     let mut b = [0; 4]; read_exact(memory, address, &mut b)?; Some(u32::from_le_bytes(b))
 }
-fn guest_block<M: ByteRead>(memory: &M, root: u32, slot: u32) -> Option<Vec<u8>> {
+fn guest_allocation<M: ByteRead>(memory: &M, root: u32, slot: u32) -> Option<(u32, Vec<u8>)> {
     if guest_word(memory, 0x176b40)? != 0x17a6e0 || guest_word(memory, root)? != slot
         || guest_word(memory, 0x17762c)? != 0x17eb20 || guest_word(memory, 0x177630)? != 0x17e308
         || guest_word(memory, 0x177634)? != 0x180b20 { return None; }
@@ -57,20 +57,80 @@ fn guest_block<M: ByteRead>(memory: &M, root: u32, slot: u32) -> Option<Vec<u8>>
     if entry < 0x4000_0000 { return None; }
     let block = guest_word(memory, entry)?;
     if block != entry.checked_add(4)? || guest_word(memory, block)? != size { return None; }
-    let mut bytes = vec![0; size as usize]; read_exact(memory, block.checked_add(8)?, &mut bytes)?;
-    Some(bytes)
+    let address = block.checked_add(8)?;
+    let mut bytes = vec![0; size as usize]; read_exact(memory, address, &mut bytes)?;
+    Some((address, bytes))
+}
+fn guest_block<M: ByteRead>(memory: &M, root: u32, slot: u32) -> Option<Vec<u8>> {
+    guest_allocation(memory, root, slot).map(|(_, bytes)| bytes)
+}
+fn cow_capacity<M: ByteRead>(memory: &M, kind: u32, quantity: u32) -> Option<bool> {
+    if kind > 6 { return None; }
+    let slots = guest_block(memory, 0x1768d4, 0x1740d4)?;
+    let counts = guest_block(memory, 0x176948, 0x1740d8)?;
+    if counts.len() != 7 || slots.iter().any(|&v| v > 6 && v != 255) || counts.iter().any(|&v| v > 127) { return None; }
+    let free = slots.iter().filter(|&&v| v == 255).count() as u32;
+    Some(free >= quantity && u32::from(counts[(6 - kind) as usize]) + quantity <= 127)
+}
+// The equipment inventory is a separate, 17-byte guest allocation, not the
+// 34-byte consumable inventory. The native resident reward path sets its four
+// gold ownership fields (13..16) to one. Preserve equipped items and upgrades.
+fn equipment<M: ByteRead>(memory: &M) -> Option<(u32, Vec<u8>)> {
+    let (address, bytes) = guest_allocation(memory, 0x17691c, 0x17415c)?;
+    (bytes.len() == 17 && bytes.iter().all(|&v| v <= 100)).then_some((address, bytes))
+}
+fn inventory_summary<M: ByteRead>(memory: &M) -> String {
+    let pet = guest_block(memory, 0x176918, 0x174150).filter(|b| b.len() == 34);
+    let seeds = pet.as_ref().map(|b| b[32]);
+    let fruit = pet.as_ref().map(|b| b[33]);
+    let slots = guest_block(memory, 0x1768d4, 0x1740d4).filter(|b| b.iter().all(|&v| v <= 6 || v == 255));
+    let free = slots.as_ref().map(|b| b.iter().filter(|&&v| v == 255).count());
+    let counts = guest_block(memory, 0x176948, 0x1740d8).filter(|b| b.len() == 7);
+    let gold = equipment(memory).map(|(_, b)| [b[13], b[14], b[15], b[16]]);
+    format!("seeds={seeds:?} fruit={fruit:?} cow_free={free:?} cow_counts_super_first={counts:?} gold={gold:?}")
+}
+#[derive(Clone, Copy)]
+struct PendingGold { offset: usize, index: usize }
+// Called only after the fallback response bytes have been written successfully.
+// On a verified award replace the low result byte by 8 (guest skips cow grant).
+// The guest cannot consume the response until this synchronous API returns.
+fn deliver_gold<M: ByteRead + ByteWrite>(memory: &mut M, index: usize, response_address: u32,
+    response_len: usize, result_offset: usize, fallback: u8) -> (&'static str, bool) {
+    if index >= 4 || result_offset >= response_len { return ("gold_invalid_pending", false); }
+    let Some((base, before)) = equipment(memory) else { return ("gold_inventory_unverified_fallback", false); };
+    let Some(end) = response_address.checked_add(response_len as u32) else { return ("gold_invalid_buffer", false); };
+    let Some(gear_end) = base.checked_add(17) else { return ("gold_invalid_buffer", false); };
+    if response_address < gear_end && end > base.saturating_sub(12) { return ("gold_buffer_overlap_fallback", false); }
+    let field = 13 + index;
+    if before[field] != 0 { return ("gold_already_owned_fallback", false); }
+    let target = base + field as u32;
+    let wire = response_address + result_offset as u32;
+    let mut observed = [0];
+    if read_exact(memory, wire, &mut observed).is_none() || observed[0] != fallback {
+        return ("gold_wire_unverified_fallback", false);
+    }
+    let mut expected = before.clone(); expected[field] = 1;
+    let grant_ok = memory.write_bytes(target, &[1]).is_ok() && equipment(memory).as_ref() == Some(&(base, expected));
+    if grant_ok && memory.write_bytes(wire, &[8]).is_ok()
+        && read_exact(memory, wire, &mut observed).is_some() && observed[0] == 8 {
+        return (match index { 0 => "gold_power_granted", 1 => "gold_stamina_granted", 2 => "gold_agility_granted", _ => "gold_ocarina_granted" }, true);
+    }
+    // A failed read/write must not silently report a successful grant. Restore
+    // only the one field we touched, and restore the original wire result.
+    let _ = memory.write_bytes(target, &[0]);
+    let _ = memory.write_bytes(wire, &[fallback]);
+    let restored = equipment(memory).as_ref() == Some(&(base, before))
+        && read_exact(memory, wire, &mut observed).is_some() && observed[0] == fallback;
+    (if restored { "gold_write_failed_restored_fallback" } else { "gold_rollback_unverified" }, false)
 }
 fn claim_capacity<M: ByteRead>(memory: &M, mail: Mailbox) -> Option<bool> {
     if mail.fruit > 0 {
         let pet = guest_block(memory, 0x176918, 0x174150)?;
-        if u32::from(*pet.get(0x21)?) + mail.fruit > 127 { return Some(false); }
+        if pet.len() != 34 || pet[33] > 127 { return None; }
+        if u32::from(pet[33]) + mail.fruit > 127 { return Some(false); }
     }
     if mail.cows > 0 {
-        let slots = guest_block(memory, 0x1768d4, 0x1740d4)?;
-        let counts = guest_block(memory, 0x176948, 0x1740d8)?;
-        if slots.iter().any(|&v| v > 6 && v != 255) { return None; }
-        let free = slots.iter().filter(|&&v| v == 255).count() as u32;
-        if free < mail.cows || u32::from(*counts.first()?) + mail.cows > 127 { return Some(false); }
+        if !cow_capacity(memory, 6, mail.cows)? { return Some(false); }
     }
     Some(true)
 }
@@ -102,11 +162,14 @@ fn partner_rate(field: &[u8]) -> Option<u32> {
 }
 fn breeding_result(own: u32, partner: u32, roll: u32, reward_roll: u32) -> u32 {
     // Local balancing, NOT a recovered original server probability table.
-    // Both displayed breeding rates contribute; 8 is the guest non-reward branch.
+    // Both displayed rates contribute. 0..5 = ordinary cow, 6 = super cow,
+    // 7 = native failure (-1 after parsing). 8..11 are INTERNAL gold candidates;
+    // accept() converts them to a fallback response before any bytes leave.
     let chance = (own.min(100) * partner.min(100)).min(8500);
-    if roll >= chance { 8 }
+    if roll >= chance { 7 }
     else if reward_roll < 60 { 6 }
-    else { 2 + (reward_roll - 60) / 10 }
+    else if reward_roll < 80 { (reward_roll - 60) * 6 / 20 }
+    else { 8 + (reward_roll.min(99) - 80) / 5 }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,24 +178,24 @@ enum Phase { Idle, LinkPending, Linked, Socket, SocketPending, Ready }
 pub struct Callback { pub address: u32, param: u32, generation: u64, token: u64, kind: u8 }
 #[derive(Clone, Copy, Debug)]
 pub struct Reply { pub value: u32, pub callback: Option<Callback> }
-struct Event { id: u16, lr: u32, args: [u32; 6], value: u32, phase: Phase, generation: u64, after: Phase, payload: Vec<u8>, status: &'static str }
+struct Event { id: u16, lr: u32, args: [u32; 6], value: u32, phase: Phase, generation: u64, after: Phase, payload: Vec<u8>, status: &'static str, inventory: Option<String> }
 struct Capture {
     generation: u64, token: u64, phase: Phase, events: Vec<Event>, dropped: usize,
     bytes: usize, callbacks: Vec<Callback>, callback_drops: usize,
     tx: Vec<u8>, rx: Vec<u8>, failed: bool, handshake: bool,
     read_registration: Option<Callback>, read_pending: bool, write_pending: Option<Callback>,
-    service: LocalService, mutation_done: bool,
+    service: LocalService, mutation_done: bool, pending_gold: Option<PendingGold>,
 }
 impl Capture {
     fn new() -> Self {
         Self { generation: 0, token: 0, phase: Phase::Idle, events: Vec::new(), dropped: 0,
             bytes: 0, callbacks: Vec::new(), callback_drops: 0, tx: Vec::new(), rx: Vec::new(),
-            failed: false, handshake: false, read_registration: None, read_pending: false, write_pending: None, service: LocalService::new(), mutation_done: false }
+            failed: false, handshake: false, read_registration: None, read_pending: false, write_pending: None, service: LocalService::new(), mutation_done: false, pending_gold: None }
     }
     fn reset(&mut self, phase: Phase) {
         self.generation = self.generation.wrapping_add(1);
         self.phase = phase; self.tx.clear(); self.rx.clear(); self.failed = false; self.handshake = false;
-        self.read_registration = None; self.read_pending = false; self.write_pending = None; self.mutation_done = false;
+        self.read_registration = None; self.read_pending = false; self.write_pending = None; self.mutation_done = false; self.pending_gold = None;
     }
     fn callback(&mut self, address: u32, param: u32, kind: u8) -> Callback {
         self.token = self.token.wrapping_add(1);
@@ -144,12 +207,12 @@ impl Capture {
         self.read_pending = true;
         Some(cb)
     }
-    fn record(&mut self, id: u16, lr: u32, args: [u32; 6], value: u32, phase: Phase, mut payload: Vec<u8>, mut status: &'static str) {
+    fn record(&mut self, id: u16, lr: u32, args: [u32; 6], value: u32, phase: Phase, mut payload: Vec<u8>, mut status: &'static str, inventory: Option<String>) {
         if self.events.len() >= MAX_EVENTS { self.dropped += 1; return; }
         let n = payload.len().min(MAX_LOG_BYTES.saturating_sub(self.bytes));
         if n < payload.len() { payload.truncate(n); status = "log_payload_truncated"; }
         self.bytes += n;
-        self.events.push(Event { id, lr, args, value, phase, generation: self.generation, after: self.phase, payload, status });
+        self.events.push(Event { id, lr, args, value, phase, generation: self.generation, after: self.phase, payload, status, inventory });
     }
     fn accept<M: ByteRead>(&mut self, bytes: &[u8], memory: &M) -> &'static str {
         if self.failed { return "previous_protocol_error"; }
@@ -168,11 +231,28 @@ impl Capture {
             if mutation && self.mutation_done { self.failed = true; return "duplicate_mutation_on_connection"; }
             let claim_ok = op != 0xaa || self.service.mail.empty() || claim_capacity(memory, self.service.mail) == Some(true);
             match local_response(&frame, self.handshake, &mut self.service, claim_ok) {
-                Some(response) if self.rx.len() + response.len() <= MAX_RX => {
+                Some(mut response) if self.rx.len() + response.len() <= MAX_RX => {
                     if op == 1 { self.handshake = true; }
                     if mutation { self.mutation_done = true; }
-                    self.rx.extend(response);
                     status = if claim_ok { "local_response_queued" } else { "claim_capacity_unverified_or_full" };
+                    if op == 0x70 {
+                        let candidate = word(&response, 8);
+                        let mut fallback = candidate;
+                        if (8..=11).contains(&candidate) {
+                            self.pending_gold = Some(PendingGold { offset: self.rx.len() + 8, index: (candidate - 8) as usize });
+                            fallback = 2 + (candidate - 8);
+                            status = "gold_candidate_queued";
+                        }
+                        if fallback <= 6 && cow_capacity(memory, fallback, 1) == Some(false) {
+                            fallback = 7;
+                            status = if self.pending_gold.is_some() { "gold_candidate_queued_cow_full" } else { "breeding_cow_inventory_full" };
+                        }
+                        response[8..12].copy_from_slice(&fallback.to_le_bytes());
+                    } else if op == 0xbb && word(&response, 8) == 1 && cow_capacity(memory, 6, 1) == Some(false) {
+                        response[8..12].copy_from_slice(&0u32.to_le_bytes());
+                        status = "resident_cow_inventory_full";
+                    }
+                    self.rx.extend(response);
                 }
                 Some(_) => { self.failed = true; return "rx_limit"; }
                 None => { self.failed = true; return "unsupported_or_invalid_request"; }
@@ -193,7 +273,7 @@ fn field(out: &mut Vec<u8>, text: &[u8]) {
     let mut b = [0u8; 20]; let n = text.len().min(19); b[..n].copy_from_slice(&text[..n]); out.extend_from_slice(&b);
 }
 /// Independently generated local replies using the guest's observed fixed-width LE decoder.
-/// Reward application remains the guest game's responsibility.
+/// Cow and gift rewards remain native. Gold candidate values are private to accept().
 fn local_response(frame: &[u8], handshake: bool, service: &mut LocalService, claim_ok: bool) -> Option<Vec<u8>> {
     if frame.len() < 8 || word(frame, 0) as usize != frame.len() { return None; }
     let op = word(frame, 4);
@@ -342,7 +422,24 @@ impl OfflineProbe {
                 else if args[2] > i32::MAX as u32 || args[1] == 0 || args[1].checked_add(n as u32).is_none() { status = "invalid_read"; ERROR }
                 else if n == 0 { if c.failed { status = "protocol_error"; ERROR } else { WOULD_BLOCK } }
                 else if memory.write_bytes(args[1], &c.rx[..n]).is_ok() {
-                    payload.extend(c.rx.drain(..n)); status = "local_response_delivered"; n as u32
+                    status = "local_response_delivered";
+                    if let Some(mut gold) = c.pending_gold.take() {
+                        if gold.offset < n {
+                            let fallback = c.rx[gold.offset];
+                            let (award_status, awarded) = deliver_gold(memory, gold.index, args[1], n, gold.offset, fallback);
+                            status = award_status;
+                            if awarded { c.rx[gold.offset] = 8; }
+                        } else {
+                            gold.offset -= n;
+                            c.pending_gold = Some(gold);
+                        }
+                    }
+                    if status == "gold_rollback_unverified" {
+                        // Do not acknowledge an ambiguous reward. Require a new connection.
+                        c.failed = true; c.rx.clear(); ERROR
+                    } else {
+                        payload.extend(c.rx.drain(..n)); n as u32
+                    }
                 } else { status = "guest_write_failed"; ERROR }
             }
             6 | 33 if args[0] == FD => { c.reset(Phase::Linked); 0 }
@@ -356,18 +453,24 @@ impl OfflineProbe {
             }
             _ => { status = "unsupported_api_or_state"; ERROR }
         };
-        c.record(id, lr, args, value, prior, payload, status);
+        let inventory = if matches!(id, 0 | 1 | 6 | 33) ||
+            (matches!(id, 4 | 5 | 31 | 32) && payload.len() >= 8 && matches!(word(&payload, 4), 0x70 | 0x80 | 0x90 | 0xaa | 0xbb)) ||
+            status.starts_with("gold_") {
+            Some(inventory_summary(memory))
+        } else { None };
+        c.record(id, lr, args, value, prior, payload, status, inventory);
         Some(Reply { value, callback })
     }
     pub fn report(&self) -> Option<String> {
         let state = self.state.lock(); let c = state.as_ref()?;
         if c.events.is_empty() { return None; }
-        let mut out = format!("WIPI_OFFLINE_PROBE_V3\nphase={:?} events={} dropped={} payload_bytes={} callback_drops={}\nmail_enabled={} pending_fruit={} pending_cows={}\nLocal experimental responses; no real network used. Private diagnostic.\n", c.phase, c.events.len(), c.dropped, c.bytes, c.callback_drops, c.service.mail_enabled, c.service.mail.fruit, c.service.mail.cows);
+        let mut out = format!("WIPI_OFFLINE_PROBE_V4\nphase={:?} events={} dropped={} payload_bytes={} callback_drops={}\nmail_enabled={} pending_fruit={} pending_cows={}\nLocal experimental responses; no real network used. Private diagnostic.\n", c.phase, c.events.len(), c.dropped, c.bytes, c.callback_drops, c.service.mail_enabled, c.service.mail.fruit, c.service.mail.cows);
         for cb in &c.callbacks {
             let _ = writeln!(out, "callback generation={} token={} kind={} address={:#010x} param={:#010x} status=0", cb.generation, cb.token, cb.kind, cb.address, cb.param);
         }
         for (i, e) in c.events.iter().enumerate() {
             let _ = writeln!(out, "seq={} svc={} lr={:#010x} phase={:?} after={:?} generation={} args={:08x?} return={:#010x} payload_status={} payload_len={}", i, e.id, e.lr, e.phase, e.after, e.generation, e.args, e.value, e.status, e.payload.len());
+            if let Some(inventory) = &e.inventory { let _ = writeln!(out, "inventory {inventory}"); }
             if !e.payload.is_empty() {
                 let _ = write!(out, "{}=", if matches!(e.id, 4 | 31) { "request_hex" } else { "response_hex" });
                 for b in &e.payload { let _ = write!(out, "{b:02x}"); } out.push('\n');
@@ -382,7 +485,10 @@ mod tests {
     use super::*;
     use wie_util::Result;
     struct Bytes(Vec<u8>);
-    impl ByteRead for Bytes { fn read_bytes(&self, a: u32, b: &mut [u8]) -> Result<usize> { b.copy_from_slice(&self.0[a as usize..a as usize+b.len()]); Ok(b.len()) } }
+    impl ByteRead for Bytes { fn read_bytes(&self, a: u32, b: &mut [u8]) -> Result<usize> {
+        let Some(src) = self.0.get(a as usize..a as usize + b.len()) else { return Ok(0); };
+        b.copy_from_slice(src); Ok(b.len())
+    } }
     impl ByteWrite for Bytes { fn write_bytes(&mut self, a: u32, b: &[u8]) -> Result<()> { self.0[a as usize..a as usize+b.len()].copy_from_slice(b); Ok(()) } }
     fn call(p: &OfflineProbe, m: &mut Bytes, id: u16, a: [u32;6]) -> Reply { p.dispatch(id,0x12345,a,m).unwrap() }
     fn connect(p: &OfflineProbe, m: &mut Bytes) {
@@ -418,17 +524,18 @@ mod tests {
         send(&p,&mut m,&packet(0x90,&[])); assert_eq!(read(&p,&mut m,12),12); assert_eq!(word(&m.0,8200),0);
         let mut breed=vec![]; field(&mut breed,b"LOCAL003"); breed.extend_from_slice(&30u32.to_le_bytes()); breed.extend_from_slice(&0u32.to_le_bytes());
         send(&p,&mut m,&packet(0x70,&breed)); assert_eq!(read(&p,&mut m,12),12);
-        assert!(matches!(word(&m.0,8200),2..=6 | 8));
+        assert!(matches!(word(&m.0,8200),0..=7));
         send(&p,&mut m,&packet(0x30,&[])); assert_eq!(read(&p,&mut m,100),ERROR);
         assert!(p.report().unwrap().contains("unsupported_or_invalid_request"));
         let mut phone=[0;24]; phone[..3].copy_from_slice(b"123"); assert!(local_response(&packet(0x60,&phone),true,&mut LocalService::new(),true).is_none());
     }
     #[test] fn breeding_probability_boundaries_and_reward_codes() {
         assert_eq!(breeding_result(30,75,2249,0),6);
-        assert_eq!(breeding_result(30,75,2250,0),8);
-        assert_eq!(breeding_result(0,75,0,0),8);
-        assert_eq!(breeding_result(100,100,8500,0),8);
-        for i in 0..4 { assert_eq!(breeding_result(30,75,0,60+i*10),2+i); }
+        assert_eq!(breeding_result(30,75,2250,0),7);
+        assert_eq!(breeding_result(0,75,0,0),7);
+        assert_eq!(breeding_result(100,100,8500,0),7);
+        for i in 60..80 { assert!(breeding_result(30,75,0,i) <= 5); }
+        for i in 0..4 { assert_eq!(breeding_result(30,75,0,80+i*5),8+i); }
     }
     #[test] fn gifts_persist_and_claim_only_once() {
         let mut s = LocalService::new();
@@ -460,9 +567,8 @@ mod tests {
         let mut id=vec![]; field(&mut id,b"01012345678"); id.extend_from_slice(&body[20..]);
         assert_eq!(word(&local_response(&packet(0x80,&id),true,&mut s,true).unwrap(),8),2);
     }
-    #[test] fn claim_capacity_checks_guest_slots_and_fruit() {
-        use alloc::collections::BTreeMap;
-        #[derive(Default)] struct Sparse(BTreeMap<u32,u8>);
+    use alloc::collections::BTreeMap;
+    #[derive(Default)] struct Sparse(BTreeMap<u32,u8>);
         impl ByteRead for Sparse {
             fn read_bytes(&self, address:u32, out:&mut [u8]) -> Result<usize> {
                 let mut n=0;
@@ -471,6 +577,11 @@ mod tests {
                     *b=*v; n+=1;
                 }
                 Ok(n)
+            }
+        }
+        impl ByteWrite for Sparse {
+            fn write_bytes(&mut self, address:u32, data:&[u8]) -> Result<()> {
+                self.put(address,data); Ok(())
             }
         }
         impl Sparse {
@@ -482,10 +593,15 @@ mod tests {
                 self.word(entry,entry+4); self.word(entry+4,data.len() as u32); self.put(entry+12,data);
             }
         }
+    fn fixture() -> Sparse {
         let mut m=Sparse::default();
         m.word(0x176b40,0x17a6e0); m.word(0x17762c,0x17eb20);
         m.word(0x177630,0x17e308); m.word(0x177634,0x180b20);
-        let mut pet=[0;0x48]; pet[0x21]=126;
+        m
+    }
+    #[test] fn claim_capacity_checks_guest_slots_and_fruit() {
+        let mut m=fixture();
+        let mut pet=[0;34]; pet[0x21]=126;
         m.block(0x176918,0x174150,1,0x40001000,&pet);
         m.block(0x1768d4,0x1740d4,2,0x40002000,&[6,255,2]);
         m.block(0x176948,0x1740d8,3,0x40003000,&[1,0,0,0,0,0,0]);
@@ -493,6 +609,59 @@ mod tests {
         assert_eq!(claim_capacity(&m,Mailbox{fruit:2,cows:1}),Some(false));
         assert_eq!(claim_capacity(&m,Mailbox{fruit:1,cows:2}),Some(false));
         m.word(0x176918,0); assert_eq!(claim_capacity(&m,Mailbox{fruit:1,cows:0}),None);
+    }
+    #[test] fn golden_equipment_delivery_and_fallback() {
+        let mut m=fixture();
+        let mut gear=[0;17]; gear[2]=5;
+        m.block(0x17691c,0x17415c,4,0x40004000,&gear);
+        for i in 0..4 {
+            m.put(0x40005000,&packet(0x70,&2u32.to_le_bytes()));
+            assert!(deliver_gold(&mut m,i,0x40005000,12,8,2).1);
+            let (_, actual)=equipment(&m).unwrap();
+            gear[13+i]=1; assert_eq!(actual.as_slice(),&gear[..]);
+            let mut wire=[0;4]; read_exact(&m,0x40005008,&mut wire).unwrap();
+            assert_eq!(u32::from_le_bytes(wire),8);
+            m.put(0x40005000,&packet(0x70,&2u32.to_le_bytes()));
+            assert_eq!(deliver_gold(&mut m,i,0x40005000,12,8,2),("gold_already_owned_fallback",false));
+            read_exact(&m,0x40005008,&mut wire).unwrap(); assert_eq!(u32::from_le_bytes(wire),2);
+        }
+        m.word(0x17691c,0);
+        assert_eq!(deliver_gold(&mut m,0,0x40005000,12,8,2),("gold_inventory_unverified_fallback",false));
+    }
+    #[test] fn gold_is_not_granted_until_result_delivery_and_close_cancels() {
+        let p = OfflineProbe::default(); assert!(p.arm(0));
+        let mut m = fixture();
+        m.block(0x17691c,0x17415c,4,0x40004000,&[0;17]);
+        let seed = (1u64..10000).find(|&seed| {
+            let mut service = LocalService::new(); service.rng=seed;
+            let roll=service.roll(10000); let reward=service.roll(100);
+            breeding_result(100,75,roll,reward)==8
+        }).unwrap();
+        let mut body=vec![]; field(&mut body,b"LOCAL003");
+        body.extend_from_slice(&100u32.to_le_bytes()); body.extend_from_slice(&0u32.to_le_bytes());
+        let req=packet(0x70,&body); m.put(0x40006000,&req);
+        for cancel in [true,false] {
+            {
+                let mut state=p.state.lock(); let c=state.as_mut().unwrap();
+                c.reset(Phase::Ready); c.handshake=true; c.service.rng=seed;
+            }
+            assert_eq!(p.dispatch(31,0,[FD,0x40006000,36,0,0,0],&mut m).unwrap().value,36);
+            assert_eq!(equipment(&m).unwrap().1[13],0);
+            assert_eq!(p.dispatch(32,0,[FD,0x40007000,8,0,0,0],&mut m).unwrap().value,8);
+            assert_eq!(equipment(&m).unwrap().1[13],0);
+            if cancel {
+                p.dispatch(33,0,[FD,0,0,0,0,0],&mut m).unwrap();
+                assert!(p.state.lock().as_ref().unwrap().pending_gold.is_none());
+            } else {
+                assert_eq!(p.dispatch(32,0,[FD,0x40007008,1,0,0,0],&mut m).unwrap().value,1);
+                assert_eq!(equipment(&m).unwrap().1[13],1);
+                assert_eq!(p.dispatch(32,0,[FD,0x40007009,3,0,0,0],&mut m).unwrap().value,3);
+                let mut wire=[0;4]; read_exact(&m,0x40007008,&mut wire).unwrap();
+                assert_eq!(u32::from_le_bytes(wire),8);
+                assert_eq!(p.dispatch(32,0,[FD,0x4000700c,4,0,0,0],&mut m).unwrap().value,WOULD_BLOCK);
+                assert!(p.report().unwrap().contains("gold_power_granted"));
+            }
+        }
     }
     #[test] fn resident_event_uses_native_request_and_validates_width() {
         let mut s=LocalService::new();

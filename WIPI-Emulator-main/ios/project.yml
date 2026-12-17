@@ -1,0 +1,49 @@
+# xcodegen 프로젝트 정의 — `xcodegen generate`로 WipiEmulator.xcodeproj 생성
+# Rust 라이브러리는 build_rust.sh(preBuildScript)가 빌드 대상에 맞춰 자동으로 cargo 빌드하므로
+# 별도 수동 cargo 단계가 필요 없다 (Xcode ⌘R 한 번이면 됨).
+name: WipiEmulator
+options:
+  bundleIdPrefix: com.parkjeongseop
+  developmentLanguage: en
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  WipiEmulator:
+    type: application
+    platform: iOS
+    sources:
+      - path: WipiEmulator
+    preBuildScripts:
+      - path: build_rust.sh
+        name: "Build Rust (wipi_ios)"
+        basedOnDependencyAnalysis: false   # 매 빌드마다 실행 (cargo가 자체적으로 증분 판단)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.parkjeongseop.wipi
+        SWIFT_OBJC_BRIDGING_HEADER: WipiEmulator/BridgingHeader.h
+        HEADER_SEARCH_PATHS: $(SRCROOT)/../rust/wipi_ios/include
+        OTHER_LDFLAGS: -lwipi_ios -lz -framework AudioToolbox -framework CoreAudio -framework CoreHaptics
+        "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": $(SRCROOT)/../rust/target/aarch64-apple-ios-sim/release-ios
+        "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": $(SRCROOT)/../rust/target/aarch64-apple-ios/release-ios
+        TARGETED_DEVICE_FAMILY: "1,2"    # iPhone + iPad
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: "0.3.6"       # Android versionName과 통일
+        CURRENT_PROJECT_VERSION: "11"    # Android versionCode와 통일
+        # 실기기: 자동 서명 (Personal Team). 시뮬레이터는 서명 불필요.
+        DEVELOPMENT_TEAM: 7WYMPDQCGP
+        CODE_SIGN_STYLE: Automatic
+        "CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]": "NO"
+    info:
+      path: WipiEmulator/Info.plist
+      properties:
+        CFBundleDisplayName: WIPI Emulator
+        CFBundleShortVersionString: "0.3.6"   # Android versionName과 통일
+        CFBundleVersion: "11"
+        UILaunchScreen: {}
+        # 세로·가로 모두 — 화면은 기기 방향이 아니라 쓸 수 있는 영역의 비율로 배치를 고른다 (EmulatorScreenView)
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        # iPad는 네 방향 모두 지원해야 Split View·Stage Manager 창 크기 변경을 받는다
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        # 파일 앱/iTunes에서 게임 파일을 넣을 수 있게 (게임은 사용자 임포트만 — 앱스토어 4.7 대응)
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true

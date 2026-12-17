@@ -1,0 +1,37 @@
+# Local game files / debug captures / signing data (never commit)
+*.ipa
+*.apk
+*.zip
+*.jar
+!wie/wie-ktf/tests/data/helloworld_ktf.zip
+!wie/wie-lgt/tests/data/helloworld_lgt.zip
+!wie/wie-skvm/tests/data/resource.jar
+*.log
+*.p12
+*.mobileprovision
+*.jks
+*.keystore
+.env
+DebugLogs/
+games/
+private/
+local-games/
+local-logs/
+*.csv
+dist/
+**/target/
+.DS_Store
+
+Watch_*.json
+SavedCheats_*.json
+
+# Diagnostic archives and raw captures
+WIPI_LogExports/
+WIPI_Graphics_*.txt
+
+# User-owned save data and backups
+zzayo3save
+zzayo31
+zzayo31(*)
+SaveCheatBackups/
+*.bak

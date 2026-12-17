@@ -42,9 +42,24 @@ enum DebugLogArchive {
             }.sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
+    /// Snapshot the current automatic capture without stopping the local network.
+    @discardableResult static func captureOffline(in folder: URL = directory) -> Bool {
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            let temp = folder.appendingPathComponent(".offline_\(UUID().uuidString)")
+            defer { try? fm.removeItem(at: temp) }
+            guard wipi_tycoon3_offline_probe(2, 0, temp.path) else { return false }
+            let url = folder.appendingPathComponent("Tycoon3_Offline_\(UUID().uuidString).txt")
+            try fm.moveItem(at: temp, to: url)
+            return true
+        } catch { return false }
+    }
+
     /// Raw capture files remain private on the device. Only this ZIP is shared.
     static func export(from directory: URL = directory,
                        to destination: URL = FileManager.default.temporaryDirectory) throws -> (URL, Int) {
+        _ = captureOffline(in: directory)
         let files = try savedFiles(in: directory)
         guard !files.isEmpty else { throw ArchiveError.empty }
         let fm = FileManager.default

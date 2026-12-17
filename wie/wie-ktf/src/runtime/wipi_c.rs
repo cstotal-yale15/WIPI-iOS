@@ -64,8 +64,8 @@ impl MethodBody<WieError> for ProbeCallback {
     async fn call(&self, context: &mut dyn WIPICContext, _: Box<[u32]>) -> Result<WIPICResult> {
         context.system().sleep(1).await;
         let status = context.system().platform().offline_probe().and_then(|p| p.complete_callback(self.0));
-        if let Some(status) = status {
-            context.call_function(self.0.address, &[status, self.0.param]).await?;
+        if let Some((args, count)) = status {
+            context.call_function(self.0.address, &args[..count]).await?;
         }
         Ok(WIPICResult { results: vec![] })
     }
@@ -93,7 +93,7 @@ async fn handle_wipic_svc(core: &mut ArmCore, (system, jvm): &mut (System, Jvm),
         && probe.enabled()
     {
         // Only read the stack arguments declared for this API, not arbitrary memory.
-        let count = match function_id { 0 | 2 => 2, 1 => 0, 3 => 5, 4 | 5 | 13 | 14 | 31 | 32 => 3, 6 => 1, 30 => 6, _ => 4 };
+        let count = match function_id { 0 | 2 => 2, 1 => 0, 3 => 5, 4 | 5 | 13 | 14 | 31 | 32 => 3, 6 | 33 => 1, 30 => 6, _ => 4 };
         let mut args = [0; 6];
         for (i, arg) in args.iter_mut().take(count).enumerate() { *arg = core.read_param(i)?; }
         if let Some(reply) = probe.dispatch(function_id, lr, args, core) {

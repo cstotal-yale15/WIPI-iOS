@@ -25,7 +25,7 @@ pub extern "C" fn wipi_init() {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wipi_tycoon3_offline_probe(action: u32, feature: u32, path: *const c_char) -> bool {
-    let path = if action == 0 || action == 2 { let Some(p) = (unsafe { to_str(path) }) else { return false; }; Some(PathBuf::from(p)) } else { None };
+    let path = if action == 2 || action == 4 { let Some(p) = (unsafe { to_str(path) }) else { return false; }; Some(PathBuf::from(p)) } else { None };
     session::tycoon3_offline_probe(action, feature, path)
 }
 #[unsafe(no_mangle)]

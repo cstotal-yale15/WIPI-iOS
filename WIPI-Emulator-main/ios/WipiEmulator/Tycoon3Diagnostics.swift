@@ -30,8 +30,6 @@ struct Tycoon3Diagnostics: View {
     @AppStorage("graphicsDebugLog") private var graphicsDebugLog = false
     @AppStorage("tycoon3TraceActive") private var active = false
     @State private var working = false
-    @State private var offlineFeature: UInt32 = 1
-    private let offlineFeatures = ["애완젖소 등록", "교배 상대 검색", "교배 실행 / 슈퍼젖소·황금 장비", "선물 발송", "선물 수령", "사랑의 씨앗 → 열매", "주민 이벤트 슈퍼젖소 지급"]
     @State private var message = ""
     var body: some View {
         Form {
@@ -44,14 +42,11 @@ struct Tycoon3Diagnostics: View {
                     .font(.footnote)
             }
             .disabled(working)
-            Section("오프라인 통신 복원 — 요청 수집 실험") {
-                Picker("시험할 기능", selection: $offlineFeature) {
-                    ForEach(offlineFeatures.indices, id: \.self) { i in Text(offlineFeatures[i]).tag(UInt32(i + 1)) }
+            Section("오프라인 통신 복원 — 통합 시험") {
+                Text("게임 내 우체국에서 등록 및 랜덤 교배 상대 검색을 시험하세요. 별도 예약 없이 자동으로 작동하고 통신 기록을 남깁니다. 선물보관함은 빈 목록만 시험합니다. 교배·보상·선물 수령은 아직 복원되지 않았습니다. 세이브 백업 후 테스트하고 실제 전화번호를 입력하지 마세요.").font(.footnote)
+                Button("현재 통신 기록 저장") {
+                    message = DebugLogArchive.captureOffline() ? "통신 기록 저장 완료" : "저장할 통신 기록이 없거나 저장 실패"
                 }
-                Button("이번 요청 수집 예약") { offlineCommand(0) }
-                Button("수집 중지 및 저장") { offlineCommand(2) }
-                Button("기록 폐기 / 예약 해제", role: .destructive) { offlineCommand(3) }
-                Text("시험 기능을 선택하고 예약한 뒤 게임으로 돌아가 해당 메뉴를 한 번 실행하세요. 로컬 연결만 시험하며 실제 서버 응답이나 보상은 아직 생성하지 않습니다. 오류 또는 멈춤 가능성이 있으므로 저장을 백업한 후 시험하세요. 개인정보를 입력하지 말고 수집 ZIP은 비공개로 전달하세요.").font(.footnote)
             }.disabled(working)
             Section("그래픽/API 별도 기록") {
                 Button(active ? "실행 추적 중지" : "실행 추적 시작") {
@@ -81,37 +76,6 @@ struct Tycoon3Diagnostics: View {
         .navigationTitle("짜요3 디버깅")
     }
     private var logFolder: URL { DebugLogArchive.directory }
-    private func offlineCommand(_ action: UInt32) {
-        working = true
-        let feature = offlineFeature
-        let folder = logFolder
-        DispatchQueue.global(qos: .userInitiated).async {
-            let result: String
-            if action == 2 {
-                do {
-                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                    let temp = folder.appendingPathComponent(".capture_\(UUID().uuidString)")
-                    defer { try? FileManager.default.removeItem(at: temp) }
-                    guard wipi_tycoon3_offline_probe(1, feature, nil), wipi_tycoon3_offline_probe(2, feature, temp.path) else { throw CocoaError(.fileWriteUnknown) }
-                    let url = folder.appendingPathComponent("Tycoon3_Offline_\(Int(Date().timeIntervalSince1970))_\(UUID().uuidString.prefix(8)).txt")
-                    try FileManager.default.moveItem(at: temp, to: url)
-                    _ = wipi_tycoon3_offline_probe(3, feature, nil)
-                    result = "오프라인 요청 기록 저장 완료 (전체 로그 ZIP에 포함)"
-                } catch { result = "기록 저장 실패 — 예약 기록이 없거나 일시정지 상태를 확인하세요." }
-            } else if action == 0 {
-                do {
-                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                    let fallback = folder.appendingPathComponent("Tycoon3_Offline_Exit_\(Int(Date().timeIntervalSince1970))_\(UUID().uuidString.prefix(8)).txt")
-                    guard wipi_tycoon3_offline_probe(0, feature, fallback.path) else { throw CocoaError(.fileWriteUnknown) }
-                    result = "요청 수집 예약 완료 — 게임으로 돌아가 선택한 기능 실행"
-                } catch { result = "예약 실패 — 기존 기록 저장 및 일시정지 상태 확인" }
-            } else {
-                let ok = wipi_tycoon3_offline_probe(action, feature, nil)
-                result = ok ? "기록 폐기 / 예약 해제 완료" : "해제 실패 — 일시정지 상태 확인"
-            }
-            DispatchQueue.main.async { working = false; message = result }
-        }
-    }
     private func exportTrace() {
         working = true
         DispatchQueue.global(qos: .userInitiated).async {

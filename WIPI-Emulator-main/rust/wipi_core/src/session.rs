@@ -259,26 +259,18 @@ fn with_cheats<R: Send + 'static>(job: impl FnOnce(&mut Cheats, Target) -> R + S
     reply_rx.recv().ok()
 }
 
-// The probe is session-local, only for the exact Tycoon3 package, and opt-in.
-pub fn tycoon3_offline_probe(action: u32, feature: u32, path: Option<PathBuf>) -> bool {
+// Exact-package-only automatic transport; exporting never disables it.
+pub fn tycoon3_offline_probe(action: u32, _feature: u32, path: Option<PathBuf>) -> bool {
     let mut guard = SESSION.lock().unwrap();
     let Some(s) = guard.as_mut() else { return false; };
-    if !s.tycoon3_package || !s.paused.load(Ordering::SeqCst) { return false; }
-    let probe = &s.platform.offline_probe;
+    if !s.tycoon3_package { return false; }
     match action {
-        0 => {
-            let Some(path) = path else { return false; };
-            if !probe.arm(feature) { return false; }
-            s.offline_fallback_path = Some(path);
-            true
-        },
-        1 => { probe.stop(); true },
+        4 => { s.offline_fallback_path = path; s.offline_fallback_path.is_some() }
         2 => {
             let Some(path) = path else { return false; };
-            let Some(report) = probe.report() else { return false; };
+            let Some(report) = s.platform.offline_probe.report() else { return false; };
             std::fs::write(path, report).is_ok()
         }
-        3 => { probe.discard(); s.offline_fallback_path = None; true },
         _ => false,
     }
 }
@@ -445,6 +437,7 @@ pub fn start(
     // Secondary native identity check, in addition to the SHA-256-gated Swift menu.
     let tycoon3_package = game_data.len() == 789338 && game_data.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)) == 0xb3f1ecef478f407a;
     let platform = Arc::new(MobilePlatform::new(data_dir, crate::SCREEN_WIDTH, crate::SCREEN_HEIGHT, soundfont_path));
+    if tycoon3_package { platform.offline_probe.arm(0); }
     let (key_tx, key_rx) = channel();
     let (cheat_tx, cheat_rx) = channel();
     let stop = Arc::new(AtomicBool::new(false));

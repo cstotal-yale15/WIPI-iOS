@@ -1,6 +1,6 @@
 //! Tycoon3-only local transport and experimental application responses. No host sockets.
 //! The native session enables this only for the exact supported package.
-use alloc::{format, string::String, vec, vec::Vec};
+use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::fmt::Write;
 use spin::Mutex;
 use wie_util::{ByteRead, ByteWrite};
@@ -12,6 +12,102 @@ const MAX_RX: usize = 20 * 1024;
 const FD: u32 = 1;
 const ERROR: u32 = u32::MAX;
 const WOULD_BLOCK: u32 = (-19i32) as u32;
+// A reserved offline-only address, not a real telephone number.
+const MAIL_ID: &[u8] = b"00000000000";
+const MAX_GIFT: u32 = 20;
+pub const EMPTY_MAIL_STATE: [u8; 12] = *b"T3M1\0\0\0\0\0\0\0\0";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Mailbox { fruit: u32, cows: u32 }
+impl Mailbox {
+    fn empty(self) -> bool { self.fruit == 0 && self.cows == 0 }
+    fn encode(self) -> [u8; 12] {
+        let mut bytes = EMPTY_MAIL_STATE;
+        bytes[4..8].copy_from_slice(&self.fruit.to_le_bytes());
+        bytes[8..12].copy_from_slice(&self.cows.to_le_bytes());
+        bytes
+    }
+    fn decode(bytes: [u8; 12]) -> Option<Self> {
+        if &bytes[..4] != b"T3M1" { return None; }
+        let mail = Self { fruit: word(&bytes, 4), cows: word(&bytes, 8) };
+        (mail.fruit <= MAX_GIFT && mail.cows <= MAX_GIFT).then_some(mail)
+    }
+}
+// Read-only preflight for the exact supported package. The existing employee
+// locator uses the same handle-table roots and adjacent heap allocation layout.
+fn read_exact<M: ByteRead>(memory: &M, address: u32, out: &mut [u8]) -> Option<()> {
+    address.checked_add(out.len() as u32)?;
+    (memory.read_bytes(address, out).ok()? == out.len()).then_some(())
+}
+fn guest_word<M: ByteRead>(memory: &M, address: u32) -> Option<u32> {
+    if address == 0 || address % 4 != 0 { return None; }
+    let mut b = [0; 4]; read_exact(memory, address, &mut b)?; Some(u32::from_le_bytes(b))
+}
+fn guest_block<M: ByteRead>(memory: &M, root: u32, slot: u32) -> Option<Vec<u8>> {
+    if guest_word(memory, 0x176b40)? != 0x17a6e0 || guest_word(memory, root)? != slot
+        || guest_word(memory, 0x17762c)? != 0x17eb20 || guest_word(memory, 0x177630)? != 0x17e308
+        || guest_word(memory, 0x177634)? != 0x180b20 { return None; }
+    let handle = guest_word(memory, slot)?;
+    if !(1..=2047).contains(&handle) { return None; }
+    let mut flag = [0]; read_exact(memory, 0x17e308 + handle, &mut flag)?;
+    if flag[0] != 1 { return None; }
+    let size = guest_word(memory, 0x180b20 + handle * 4)?;
+    if !(1..=4096).contains(&size) { return None; }
+    let entry = guest_word(memory, 0x17eb20 + handle * 4)?;
+    if entry < 0x4000_0000 { return None; }
+    let block = guest_word(memory, entry)?;
+    if block != entry.checked_add(4)? || guest_word(memory, block)? != size { return None; }
+    let mut bytes = vec![0; size as usize]; read_exact(memory, block.checked_add(8)?, &mut bytes)?;
+    Some(bytes)
+}
+fn claim_capacity<M: ByteRead>(memory: &M, mail: Mailbox) -> Option<bool> {
+    if mail.fruit > 0 {
+        let pet = guest_block(memory, 0x176918, 0x174150)?;
+        if u32::from(*pet.get(0x21)?) + mail.fruit > 127 { return Some(false); }
+    }
+    if mail.cows > 0 {
+        let slots = guest_block(memory, 0x1768d4, 0x1740d4)?;
+        let counts = guest_block(memory, 0x176948, 0x1740d8)?;
+        if slots.iter().any(|&v| v > 6 && v != 255) { return None; }
+        let free = slots.iter().filter(|&&v| v == 255).count() as u32;
+        if free < mail.cows || u32::from(*counts.first()?) + mail.cows > 127 { return Some(false); }
+    }
+    Some(true)
+}
+struct LocalService {
+    rng: u64, mail: Mailbox, mail_enabled: bool,
+    store: Option<Box<dyn Fn([u8; 12]) -> bool + Send + Sync>>,
+}
+impl LocalService {
+    fn new() -> Self { Self { rng: 1, mail: Mailbox::default(), mail_enabled: true, store: None } }
+    fn roll(&mut self, limit: u32) -> u32 {
+        // Non-cryptographic PRNG, seeded per native session; never touches guest RNG.
+        let mut x = self.rng;
+        x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+        self.rng = x;
+        (x % u64::from(limit)) as u32
+    }
+    fn commit(&mut self, mail: Mailbox) -> bool {
+        if !self.mail_enabled { return false; }
+        if self.store.as_ref().is_some_and(|store| !store(mail.encode())) { return false; }
+        self.mail = mail; true
+    }
+}
+fn matches_id(field: &[u8], id: &[u8]) -> bool {
+    field.len() == 20 && field.starts_with(id) && field[id.len()..].iter().all(|&b| b == 0)
+}
+fn partner_rate(field: &[u8]) -> Option<u32> {
+    [(b"LOCAL001".as_slice(), 55), (b"LOCAL002".as_slice(), 65), (b"LOCAL003".as_slice(), 75)]
+        .into_iter().find_map(|(id, rate)| matches_id(field, id).then_some(rate))
+}
+fn breeding_result(own: u32, partner: u32, roll: u32, reward_roll: u32) -> u32 {
+    // Local balancing, NOT a recovered original server probability table.
+    // Both displayed breeding rates contribute; 8 is the guest non-reward branch.
+    let chance = (own.min(100) * partner.min(100)).min(8500);
+    if roll >= chance { 8 }
+    else if reward_roll < 60 { 6 }
+    else { 2 + (reward_roll - 60) / 10 }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase { Idle, LinkPending, Linked, Socket, SocketPending, Ready }
@@ -25,17 +121,18 @@ struct Capture {
     bytes: usize, callbacks: Vec<Callback>, callback_drops: usize,
     tx: Vec<u8>, rx: Vec<u8>, failed: bool, handshake: bool,
     read_registration: Option<Callback>, read_pending: bool, write_pending: Option<Callback>,
+    service: LocalService, mutation_done: bool,
 }
 impl Capture {
     fn new() -> Self {
         Self { generation: 0, token: 0, phase: Phase::Idle, events: Vec::new(), dropped: 0,
             bytes: 0, callbacks: Vec::new(), callback_drops: 0, tx: Vec::new(), rx: Vec::new(),
-            failed: false, handshake: false, read_registration: None, read_pending: false, write_pending: None }
+            failed: false, handshake: false, read_registration: None, read_pending: false, write_pending: None, service: LocalService::new(), mutation_done: false }
     }
     fn reset(&mut self, phase: Phase) {
         self.generation = self.generation.wrapping_add(1);
         self.phase = phase; self.tx.clear(); self.rx.clear(); self.failed = false; self.handshake = false;
-        self.read_registration = None; self.read_pending = false; self.write_pending = None;
+        self.read_registration = None; self.read_pending = false; self.write_pending = None; self.mutation_done = false;
     }
     fn callback(&mut self, address: u32, param: u32, kind: u8) -> Callback {
         self.token = self.token.wrapping_add(1);
@@ -54,7 +151,7 @@ impl Capture {
         self.bytes += n;
         self.events.push(Event { id, lr, args, value, phase, generation: self.generation, after: self.phase, payload, status });
     }
-    fn accept(&mut self, bytes: &[u8]) -> &'static str {
+    fn accept<M: ByteRead>(&mut self, bytes: &[u8], memory: &M) -> &'static str {
         if self.failed { return "previous_protocol_error"; }
         if self.tx.len() + bytes.len() > MAX_FRAME * 2 { self.failed = true; return "tx_limit"; }
         self.tx.extend_from_slice(bytes);
@@ -64,11 +161,18 @@ impl Capture {
             if !(8..=MAX_FRAME).contains(&n) { self.failed = true; return "invalid_frame_length"; }
             if self.tx.len() < n { break; }
             let frame: Vec<u8> = self.tx.drain(..n).collect();
-            match local_response(&frame, self.handshake) {
+            // Reserve enough room before a state-changing response is generated.
+            if self.rx.len() + 540 > MAX_RX { self.failed = true; return "rx_limit"; }
+            let op = word(&frame, 4);
+            let mutation = matches!(op, 0x70 | 0x80 | 0xaa | 0xbb);
+            if mutation && self.mutation_done { self.failed = true; return "duplicate_mutation_on_connection"; }
+            let claim_ok = op != 0xaa || self.service.mail.empty() || claim_capacity(memory, self.service.mail) == Some(true);
+            match local_response(&frame, self.handshake, &mut self.service, claim_ok) {
                 Some(response) if self.rx.len() + response.len() <= MAX_RX => {
-                    if word(&frame, 4) == 1 { self.handshake = true; }
+                    if op == 1 { self.handshake = true; }
+                    if mutation { self.mutation_done = true; }
                     self.rx.extend(response);
-                    status = "local_response_queued";
+                    status = if claim_ok { "local_response_queued" } else { "claim_capacity_unverified_or_full" };
                 }
                 Some(_) => { self.failed = true; return "rx_limit"; }
                 None => { self.failed = true; return "unsupported_or_invalid_request"; }
@@ -89,8 +193,8 @@ fn field(out: &mut Vec<u8>, text: &[u8]) {
     let mut b = [0u8; 20]; let n = text.len().min(19); b[..n].copy_from_slice(&text[..n]); out.extend_from_slice(&b);
 }
 /// Independently generated local replies using the guest's observed fixed-width LE decoder.
-/// Registration and search are provisional. No breeding, money, gifts or item rewards are invented.
-fn local_response(frame: &[u8], handshake: bool) -> Option<Vec<u8>> {
+/// Reward application remains the guest game's responsibility.
+fn local_response(frame: &[u8], handshake: bool, service: &mut LocalService, claim_ok: bool) -> Option<Vec<u8>> {
     if frame.len() < 8 || word(frame, 0) as usize != frame.len() { return None; }
     let op = word(frame, 4);
     match op {
@@ -114,9 +218,52 @@ fn local_response(frame: &[u8], handshake: bool) -> Option<Vec<u8>> {
             }
             Some(packet(op, &body))
         }
-        // The inbox request has no body and the decoder explicitly accepts an empty list.
-        // No fabricated gifts or claim rewards.
-        0x90 if handshake && frame.len() == 8 => Some(packet(op, &0u32.to_le_bytes())),
+        0x70 if handshake && frame.len() == 36 => {
+            let own = word(frame, 28);
+            let result = match partner_rate(&frame[8..28]) {
+                Some(rate) if own <= 100 => {
+                    let roll = service.roll(10000);
+                    let reward_roll = service.roll(100);
+                    breeding_result(own, rate, roll, reward_roll)
+                }
+                _ => 7, // guest protocol error branch, not a reward
+            };
+            Some(packet(op, &result.to_le_bytes()))
+        }
+        0x80 if handshake && frame.len() == 36 => {
+            let id = &frame[8..28];
+            let local = matches_id(id, MAIL_ID) || matches_id(id, b"0000000000") || partner_rate(id).is_some();
+            let mail = Mailbox { fruit: word(frame, 28), cows: word(frame, 32) };
+            // Local reciprocal gift: the guest debits seeds/cows, the inbox returns fruit/cows.
+            // A single pending parcel prevents unbounded inventory growth and silent overwrites.
+            let result = if !local { 2u32 }
+                else if mail.empty() || mail.fruit > MAX_GIFT || mail.cows > MAX_GIFT || !service.mail.empty() || !service.commit(mail) { 3 }
+                else { 1 };
+            Some(packet(op, &result.to_le_bytes()))
+        }
+        0x90 if handshake && frame.len() == 8 => {
+            let mut body = Vec::new();
+            let visible = service.mail_enabled && !service.mail.empty();
+            body.extend_from_slice(&(if visible { 1u32 } else { 0u32 }).to_le_bytes());
+            if visible {
+                field(&mut body, MAIL_ID);
+                body.extend_from_slice(&service.mail.fruit.to_le_bytes());
+                body.extend_from_slice(&service.mail.cows.to_le_bytes());
+            }
+            Some(packet(op, &body))
+        }
+        0xaa if handshake && frame.len() == 28 => {
+            let result = if claim_ok && matches_id(&frame[8..28], MAIL_ID) && !service.mail.empty()
+                && service.commit(Mailbox::default()) { 1u32 } else { 0 };
+            Some(packet(op, &result.to_le_bytes()))
+        }
+        0xbb if handshake && frame.len() == 12 => {
+            // Native resident event eligibility is handled by the game before issuing this request.
+            // The serializer sends just the signed resident index. The score is used locally.
+            // Reject out-of-range values; do not invent an additional score threshold.
+            let result = if word(frame, 8) <= 127 { 1u32 } else { 0u32 };
+            Some(packet(op, &result.to_le_bytes()))
+        }
         _ => None,
     }
 }
@@ -128,6 +275,21 @@ impl OfflineProbe {
         if feature != 0 { return false; }
         let mut state = self.state.lock(); if state.is_some() { return false; }
         *state = Some(Capture::new()); true
+    }
+    /// State is private to the game data directory. Invalid/unreadable storage disables gifts,
+    /// but does not prevent the verified registration/search or the other local requests.
+    pub fn arm_persistent<F>(&self, seed: u64, initial: Option<[u8; 12]>, store: F) -> bool
+    where F: Fn([u8; 12]) -> bool + Send + Sync + 'static {
+        let mut state = self.state.lock();
+        if state.is_some() { return false; }
+        let mut c = Capture::new();
+        c.service.rng = seed.max(1);
+        c.service.store = Some(Box::new(store));
+        match initial.and_then(Mailbox::decode) {
+            Some(mail) => c.service.mail = mail,
+            None => c.service.mail_enabled = false,
+        }
+        *state = Some(c); true
     }
     pub fn enabled(&self) -> bool { self.state.lock().is_some() }
     pub fn stop(&self) { if let Some(c) = self.state.lock().as_mut() { c.reset(Phase::Idle); } }
@@ -169,7 +331,7 @@ impl OfflineProbe {
                 else {
                     payload.resize(n, 0);
                     match memory.read_bytes(args[1], &mut payload) {
-                        Ok(read) if read == n => { status = c.accept(&payload); callback = c.notify_read(); n as u32 }
+                        Ok(read) if read == n => { status = c.accept(&payload, memory); callback = c.notify_read(); n as u32 }
                         _ => { payload.clear(); status = "guest_read_failed"; ERROR }
                     }
                 }
@@ -200,7 +362,7 @@ impl OfflineProbe {
     pub fn report(&self) -> Option<String> {
         let state = self.state.lock(); let c = state.as_ref()?;
         if c.events.is_empty() { return None; }
-        let mut out = format!("WIPI_OFFLINE_PROBE_V2\nphase={:?} events={} dropped={} payload_bytes={} callback_drops={}\nLocal experimental responses; no real network used. Private diagnostic.\n", c.phase, c.events.len(), c.dropped, c.bytes, c.callback_drops);
+        let mut out = format!("WIPI_OFFLINE_PROBE_V3\nphase={:?} events={} dropped={} payload_bytes={} callback_drops={}\nmail_enabled={} pending_fruit={} pending_cows={}\nLocal experimental responses; no real network used. Private diagnostic.\n", c.phase, c.events.len(), c.dropped, c.bytes, c.callback_drops, c.service.mail_enabled, c.service.mail.fruit, c.service.mail.cows);
         for cb in &c.callbacks {
             let _ = writeln!(out, "callback generation={} token={} kind={} address={:#010x} param={:#010x} status=0", cb.generation, cb.token, cb.kind, cb.address, cb.param);
         }
@@ -254,9 +416,89 @@ mod tests {
         send(&p,&mut m,&packet(1,&[100,0,0,0,34,0,0,0])); assert_eq!(read(&p,&mut m,540),540);
         send(&p,&mut m,&packet(0x60,&[0;24])); assert_eq!(read(&p,&mut m,216),216); assert_eq!(word(&m.0,8200),3);
         send(&p,&mut m,&packet(0x90,&[])); assert_eq!(read(&p,&mut m,12),12); assert_eq!(word(&m.0,8200),0);
-        send(&p,&mut m,&packet(0x70,&[0;28])); assert_eq!(read(&p,&mut m,100),ERROR);
+        let mut breed=vec![]; field(&mut breed,b"LOCAL003"); breed.extend_from_slice(&30u32.to_le_bytes()); breed.extend_from_slice(&0u32.to_le_bytes());
+        send(&p,&mut m,&packet(0x70,&breed)); assert_eq!(read(&p,&mut m,12),12);
+        assert!(matches!(word(&m.0,8200),2..=6 | 8));
+        send(&p,&mut m,&packet(0x30,&[])); assert_eq!(read(&p,&mut m,100),ERROR);
         assert!(p.report().unwrap().contains("unsupported_or_invalid_request"));
-        let mut phone=[0;24]; phone[..3].copy_from_slice(b"123"); assert!(local_response(&packet(0x60,&phone),true).is_none());
+        let mut phone=[0;24]; phone[..3].copy_from_slice(b"123"); assert!(local_response(&packet(0x60,&phone),true,&mut LocalService::new(),true).is_none());
+    }
+    #[test] fn breeding_probability_boundaries_and_reward_codes() {
+        assert_eq!(breeding_result(30,75,2249,0),6);
+        assert_eq!(breeding_result(30,75,2250,0),8);
+        assert_eq!(breeding_result(0,75,0,0),8);
+        assert_eq!(breeding_result(100,100,8500,0),8);
+        for i in 0..4 { assert_eq!(breeding_result(30,75,0,60+i*10),2+i); }
+    }
+    #[test] fn gifts_persist_and_claim_only_once() {
+        let mut s = LocalService::new();
+        let mut body=vec![]; field(&mut body,MAIL_ID);
+        body.extend_from_slice(&2u32.to_le_bytes()); body.extend_from_slice(&1u32.to_le_bytes());
+        let send=packet(0x80,&body);
+        assert_eq!(word(&local_response(&send,true,&mut s,true).unwrap(),8),1);
+        assert_eq!(word(&local_response(&send,true,&mut s,true).unwrap(),8),3);
+        let mut restarted=LocalService::new();
+        restarted.mail=Mailbox::decode(s.mail.encode()).unwrap();
+        let list=local_response(&packet(0x90,&[]),true,&mut restarted,true).unwrap();
+        assert_eq!(list.len(),40); assert_eq!(word(&list,8),1);
+        assert_eq!(word(&list,32),2); assert_eq!(word(&list,36),1);
+        let mut id=vec![]; field(&mut id,MAIL_ID);
+        let claim=packet(0xaa,&id);
+        assert_eq!(word(&local_response(&claim,true,&mut restarted,false).unwrap(),8),0);
+        assert_eq!(restarted.mail, s.mail);
+        assert_eq!(word(&local_response(&claim,true,&mut restarted,true).unwrap(),8),1);
+        assert_eq!(word(&local_response(&claim,true,&mut restarted,true).unwrap(),8),0);
+        assert_eq!(word(&local_response(&packet(0x90,&[]),true,&mut restarted,true).unwrap(),8),0);
+        assert_eq!(restarted.mail.encode(),EMPTY_MAIL_STATE);
+    }
+    #[test] fn invalid_mail_and_storage_failure_are_not_acknowledged() {
+        let mut s=LocalService::new(); let mut body=vec![]; field(&mut body,MAIL_ID);
+        body.extend_from_slice(&1u32.to_le_bytes()); body.extend_from_slice(&0u32.to_le_bytes());
+        s.store=Some(Box::new(|_| false));
+        assert_eq!(word(&local_response(&packet(0x80,&body),true,&mut s,true).unwrap(),8),3);
+        assert!(s.mail.empty()); assert!(Mailbox::decode([0;12]).is_none());
+        let mut id=vec![]; field(&mut id,b"01012345678"); id.extend_from_slice(&body[20..]);
+        assert_eq!(word(&local_response(&packet(0x80,&id),true,&mut s,true).unwrap(),8),2);
+    }
+    #[test] fn claim_capacity_checks_guest_slots_and_fruit() {
+        use alloc::collections::BTreeMap;
+        #[derive(Default)] struct Sparse(BTreeMap<u32,u8>);
+        impl ByteRead for Sparse {
+            fn read_bytes(&self, address:u32, out:&mut [u8]) -> Result<usize> {
+                let mut n=0;
+                for (i,b) in out.iter_mut().enumerate() {
+                    let Some(v)=self.0.get(&(address+i as u32)) else { break; };
+                    *b=*v; n+=1;
+                }
+                Ok(n)
+            }
+        }
+        impl Sparse {
+            fn put(&mut self,a:u32,b:&[u8]) { for (i,v) in b.iter().enumerate() { self.0.insert(a+i as u32,*v); } }
+            fn word(&mut self,a:u32,v:u32) { self.put(a,&v.to_le_bytes()); }
+            fn block(&mut self,root:u32,slot:u32,h:u32,entry:u32,data:&[u8]) {
+                self.word(root,slot); self.word(slot,h); self.put(0x17e308+h,&[1]);
+                self.word(0x180b20+h*4,data.len() as u32); self.word(0x17eb20+h*4,entry);
+                self.word(entry,entry+4); self.word(entry+4,data.len() as u32); self.put(entry+12,data);
+            }
+        }
+        let mut m=Sparse::default();
+        m.word(0x176b40,0x17a6e0); m.word(0x17762c,0x17eb20);
+        m.word(0x177630,0x17e308); m.word(0x177634,0x180b20);
+        let mut pet=[0;0x48]; pet[0x21]=126;
+        m.block(0x176918,0x174150,1,0x40001000,&pet);
+        m.block(0x1768d4,0x1740d4,2,0x40002000,&[6,255,2]);
+        m.block(0x176948,0x1740d8,3,0x40003000,&[1,0,0,0,0,0,0]);
+        assert_eq!(claim_capacity(&m,Mailbox{fruit:1,cows:1}),Some(true));
+        assert_eq!(claim_capacity(&m,Mailbox{fruit:2,cows:1}),Some(false));
+        assert_eq!(claim_capacity(&m,Mailbox{fruit:1,cows:2}),Some(false));
+        m.word(0x176918,0); assert_eq!(claim_capacity(&m,Mailbox{fruit:1,cows:0}),None);
+    }
+    #[test] fn resident_event_uses_native_request_and_validates_width() {
+        let mut s=LocalService::new();
+        assert_eq!(word(&local_response(&packet(0xbb,&[2,0,0,0]),true,&mut s,true).unwrap(),8),1);
+        assert_eq!(word(&local_response(&packet(0xbb,&[255,0,0,0]),true,&mut s,true).unwrap(),8),0);
+        assert!(local_response(&packet(0xbb,&[0;8]),true,&mut s,true).is_none());
     }
     #[test] fn old_callback_cancelled() {
         let p=OfflineProbe::default(); let mut m=Bytes(vec![0;32768]); assert!(p.arm(0));

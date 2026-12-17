@@ -436,8 +436,31 @@ pub fn start(
 
     // Secondary native identity check, in addition to the SHA-256-gated Swift menu.
     let tycoon3_package = game_data.len() == 789338 && game_data.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)) == 0xb3f1ecef478f407a;
+    let mail_path = tycoon3_package.then(|| data_dir.join("private").join("tycoon3_offline_mail_v1.bin"));
     let platform = Arc::new(MobilePlatform::new(data_dir, crate::SCREEN_WIDTH, crate::SCREEN_HEIGHT, soundfont_path));
-    if tycoon3_package { platform.offline_probe.arm(0); }
+    if let Some(path) = mail_path {
+        let initial = match std::fs::read(&path) {
+            Ok(bytes) => bytes.try_into().ok(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(wie_backend::offline_probe::EMPTY_MAIL_STATE),
+            Err(e) => { tracing::warn!("offline mailbox read failed: {}", e); None }
+        };
+        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64).unwrap_or(1);
+        platform.offline_probe.arm_persistent(seed, initial, move |bytes| {
+            use std::io::Write;
+            let result = (|| -> std::io::Result<()> {
+                let parent = path.parent().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "mail path"))?;
+                std::fs::create_dir_all(parent)?;
+                let tmp = path.with_extension("tmp");
+                let mut file = std::fs::File::create(&tmp)?;
+                file.write_all(&bytes)?;
+                file.sync_all()?;
+                drop(file);
+                std::fs::rename(&tmp, &path)
+            })();
+            if let Err(e) = result { tracing::warn!("offline mailbox write failed: {}", e); false } else { true }
+        });
+    }
     let (key_tx, key_rx) = channel();
     let (cheat_tx, cheat_rx) = channel();
     let stop = Arc::new(AtomicBool::new(false));

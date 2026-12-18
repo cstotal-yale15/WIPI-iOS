@@ -102,6 +102,64 @@ pub fn apply(memory: &mut dyn GuestMemory, field: u32, index: i32, expected: Sna
     if snapshot(memory, &ranges, field).as_ref() == Some(&expected) { 2 } else { 3 }
 }
 
+// Supply minigame: observed state 2 -> 4, correct count 2 -> 9 and total
+// 6 -> 10. The game's own final comparison is left intact. No executable
+// bytes are written: at the final score read, copy total to correct count.
+const SUPPLY_ROOTS: [(u32, u32); 8] = [
+    (0x17654c, 0x17dfc0), // dispatcher
+    (0x177c60, 0x183ea8), // round state
+    (0x1777c0, 0x182fe8), // subtype
+    (0x177c44, 0x183fc0), // correct count
+    (0x177790, 0x183040), // total count
+    (0x1779c0, 0x17ad50), // percentage threshold
+    (0x1777b0, 0x182f70), // result
+    (MONEY_ROOT, MONEY),
+];
+fn supply_read(memory: &dyn GuestMemory, address: u32, width: usize) -> Option<u32> {
+    let mut b = [0; 4];
+    (memory.read_bytes(address, &mut b[..width]).ok()? == width).then_some(u32::from_le_bytes(b))
+}
+fn supply_roots_valid(memory: &dyn GuestMemory) -> bool {
+    SUPPLY_ROOTS.iter().all(|&(r, a)| supply_read(memory, r, 4) == Some(a))
+}
+/// 0=query, 1=arm for the current round, 2=cancel. Return a small numeric
+/// report even if a guard refuses; no full memory dump or raw game data.
+/// [accepted, hook status, mode, state, subtype, correct, total, threshold,
+/// result, hook PC, before, after, hook total, roots valid]
+pub fn supply(memory: &mut dyn GuestMemory, action: u32) -> [u32; 14] {
+    let mut out = [u32::MAX; 14];
+    out[0] = 0;
+    let valid = supply_roots_valid(memory);
+    out[13] = u32::from(valid);
+    if valid {
+        for (i, (address, width)) in [(0x17dfc0, 4), (0x183ea8, 1), (0x182fe8, 1),
+            (0x183fc0, 4), (0x183040, 4), (0x17ad50, 1), (0x182f70, 1)].into_iter().enumerate() {
+            out[i + 2] = supply_read(memory, address, width).unwrap_or(u32::MAX);
+        }
+    }
+    match action {
+        0 => out[0] = 1,
+        2 => { memory.guarded_copy_cancel(); out[0] = 1; }
+        1 if valid && out[2] == 4 && out[3] == 2 && out[4] <= 5 && out[6] > 0
+            && out[6] <= 4096 && out[5] <= out[6] && out[7] <= 100 && out[8] == 0 => {
+            // Two variants share this routine. Only arm the actual subtype's
+            // final score read, never both, and require the same subtype on hit.
+            let (pc, instruction) = if out[4] == 5 { (0x15a70e, 0x4d4a) } else { (0x15a656, 0x4b78) };
+            let mut guards: Vec<_> = SUPPLY_ROOTS.iter().map(|&(r, a)| (r, 4u8, a)).collect();
+            guards.extend([(0x17dfc0, 4, 4), (0x183ea8, 1, 2), (0x182fe8, 1, out[4]),
+                (0x17ad50, 1, out[7]), (0x182f70, 1, 0)]);
+            out[0] = u32::from(memory.guarded_copy_arm(wie_backend::GuardedCopySpec {
+                pc, instruction, source: 0x183040, destination: 0x183fc0, limit: 4096, guards,
+            }));
+        }
+        _ => {}
+    }
+    let report = memory.guarded_copy_report();
+    out[1] = report.status; out[9] = report.pc; out[10] = report.before;
+    out[11] = report.after; out[12] = report.total;
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

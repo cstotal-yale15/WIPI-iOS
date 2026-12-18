@@ -349,6 +349,7 @@ pub fn get_net_method_table() -> Vec<WIPICMethodBody> {
         net_reserved1.into_body(),
         net_reserved2.into_body(),
         net_reserved3.into_body(),
+        net::socket_close.into_body(), // extended socket close, index 33
     ]
 }
 

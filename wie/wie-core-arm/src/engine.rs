@@ -31,6 +31,9 @@ pub trait ArmEngine: Send + AsAny {
     fn run(&mut self, end: u32, count: u32) -> Result<EngineRunResult>;
     fn watch_start(&mut self, _spec: wie_backend::WatchSpec) -> bool { false }
     fn watch_stop(&mut self) -> Option<wie_backend::WatchReport> { None }
+    fn guarded_copy_arm(&mut self, _spec: wie_backend::GuardedCopySpec) -> bool { false }
+    fn guarded_copy_cancel(&mut self) {}
+    fn guarded_copy_report(&self) -> wie_backend::GuardedCopyReport { wie_backend::GuardedCopyReport::default() }
     fn reg_write(&mut self, reg: ArmRegister, value: u32);
     fn reg_read(&self, reg: ArmRegister) -> u32;
     fn mem_map(&mut self, address: u32, size: usize, permission: MemoryPermission);

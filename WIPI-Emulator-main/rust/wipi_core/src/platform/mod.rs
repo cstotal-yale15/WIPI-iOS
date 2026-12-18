@@ -30,6 +30,7 @@ pub struct VibrationRequest {
 /// Host platform for mobile targets (and headless testing). All persistent
 /// state lives under `base_path` (filesDir on Android, Documents on iOS).
 pub struct MobilePlatform {
+    pub offline_probe: wie_backend::offline_probe::OfflineProbe,
     /// 게임 텍스트 렌더링용 폰트 (wie 데스크톱과 동일한 neodgm — 글자 규격 12px 기준).
     font: Font,
     screen: CaptureScreen,
@@ -91,6 +92,7 @@ fn real_now_ms() -> u64 {
 impl MobilePlatform {
     pub fn new(base_path: PathBuf, width: u32, height: u32, soundfont_path: Option<PathBuf>) -> Self {
         Self {
+            offline_probe: Default::default(),
             font: Font::try_from_static(include_bytes!("../../assets/neodgm.ttf")).expect("bundled font"),
             screen: CaptureScreen::new(width, height),
             filesystem: filesystem::FsFilesystem::new(base_path.join("fs")),
@@ -177,6 +179,7 @@ pub struct SharedPlatform(pub std::sync::Arc<MobilePlatform>);
 
 #[async_trait::async_trait]
 impl Platform for SharedPlatform {
+    fn offline_probe(&self) -> Option<&wie_backend::offline_probe::OfflineProbe> { Some(&self.0.offline_probe) }
     fn font(&self) -> &Font {
         self.0.font()
     }
@@ -215,6 +218,7 @@ impl Platform for SharedPlatform {
 
 #[async_trait::async_trait]
 impl Platform for MobilePlatform {
+    fn offline_probe(&self) -> Option<&wie_backend::offline_probe::OfflineProbe> { Some(&self.offline_probe) }
     fn font(&self) -> &Font {
         &self.font
     }

@@ -24,6 +24,11 @@ pub extern "C" fn wipi_init() {
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn wipi_tycoon3_offline_probe(action: u32, feature: u32, path: *const c_char) -> bool {
+    let path = if action == 2 || action == 4 { let Some(p) = (unsafe { to_str(path) }) else { return false; }; Some(PathBuf::from(p)) } else { None };
+    session::tycoon3_offline_probe(action, feature, path)
+}
+#[unsafe(no_mangle)]
 pub extern "C" fn wipi_minigame_trace(enabled: bool) -> bool { graphics_log::minigame_trace(enabled) }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wipi_minigame_capture(stage: u32, path: *const c_char) -> bool {
@@ -33,6 +38,16 @@ pub unsafe extern "C" fn wipi_minigame_capture(stage: u32, path: *const c_char) 
 #[unsafe(no_mangle)]
 pub extern "C" fn wipi_guarded_patch(address: u32, width: u8, expected: u32, replacement: u32) -> bool {
     session::guarded_patch(address, width as usize, expected, replacement)
+}
+
+/// # Safety
+/// out must point to exactly 14 writable u32 values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wipi_tycoon3_supply(action: u32, out: *mut u32, count: usize) -> bool {
+    if out.is_null() || count != 14 { return false; }
+    let Some(report) = session::tycoon3_supply(action) else { return false; };
+    unsafe { std::ptr::copy_nonoverlapping(report.as_ptr(), out, count); }
+    true
 }
 
 /// # Safety

@@ -8,7 +8,7 @@ use wie_core_arm_aot::{
     RegionKey, RunFrame,
 };
 use wie_util::{Result, WieError};
-use wie_backend::{WatchAccess, WatchReport, WatchSpec};
+use wie_backend::{GuardedCopyReport, GuardedCopySpec, WatchAccess, WatchReport, WatchSpec};
 use core::ops::Range;
 const WATCH_LIMIT: u64 = 4096;
 #[derive(Clone, Copy)]
@@ -25,6 +25,8 @@ pub struct Arm32CpuEngine {
     aot: Option<Aot>,
     images: Vec<Range<u32>>,
     watch: Option<WatchReport>,
+    guarded_copy: Option<GuardedCopySpec>,
+    guarded_copy_report: GuardedCopyReport,
 }
 
 enum InstructionCacheInvalidation {
@@ -40,6 +42,8 @@ impl Arm32CpuEngine {
             aot: None,
             images: Vec::new(),
             watch: None,
+            guarded_copy: None,
+            guarded_copy_report: GuardedCopyReport::default(),
         }
     }
 
@@ -50,6 +54,43 @@ impl Arm32CpuEngine {
         }
     }
 
+    fn copy_read(&self, address: u32, width: u8) -> Option<u32> {
+        if !matches!(width, 1 | 2 | 4) || address % u32::from(width) != 0 { return None; }
+        let mut bytes = [0u8; 4];
+        if self.mem.read_range(address, width as usize, &mut bytes).ok()? != width as usize { return None; }
+        Some(u32::from_le_bytes(bytes))
+    }
+    fn copy_guards(&self, spec: &GuardedCopySpec) -> bool {
+        self.copy_read(spec.pc, 2) == Some(u32::from(spec.instruction))
+            && spec.guards.iter().all(|&(address, width, expected)| self.copy_read(address, width) == Some(expected))
+    }
+    fn copy_values(&self, spec: &GuardedCopySpec) -> Option<(u32, u32)> {
+        let total = self.copy_read(spec.source, 4)?;
+        let before = self.copy_read(spec.destination, 4)?;
+        (total > 0 && total <= spec.limit && before <= total).then_some((total, before))
+    }
+    fn apply_guarded_copy(&mut self, pc: u32, cpsr: u32) {
+        if !self.guarded_copy.as_ref().is_some_and(|spec| spec.pc == pc) { return; }
+        let Some(spec) = self.guarded_copy.take() else { return; };
+        let mut report = GuardedCopyReport { status: 3, pc, ..GuardedCopyReport::default() };
+        if cpsr & 0x20 != 0 && self.copy_guards(&spec) {
+            if let Some((total, before)) = self.copy_values(&spec) {
+                report.total = total;
+                report.before = before;
+                report.after = before;
+                if self.mem.write_range(spec.destination, &total.to_le_bytes()).is_ok()
+                    && self.copy_read(spec.destination, 4) == Some(total) {
+                    report.status = 2;
+                    report.after = total;
+                } else {
+                    let _ = self.mem.write_range(spec.destination, &before.to_le_bytes());
+                    report.after = self.copy_read(spec.destination, 4).unwrap_or(u32::MAX);
+                }
+            }
+        }
+        self.guarded_copy_report = report;
+        tracing::info!(target: "wipi_minigame", ?report, "guarded one-shot result");
+    }
     fn is_svc_exception(&self) -> bool {
         self.cpu.reg_get(Mode::User, reg::PC) == 0x08 && (self.cpu.reg_get(Mode::User, reg::CPSR) & 0x1f) == 0x13
     }
@@ -141,7 +182,7 @@ impl Arm32CpuEngine {
 
 impl ArmEngine for Arm32CpuEngine {
     fn watch_start(&mut self, spec: WatchSpec) -> bool {
-        if !spec.valid() { return false; }
+        if self.guarded_copy.is_some() || !spec.valid() { return false; }
         let mut bytes = [0u8; 4];
         if self.mem.read_range(spec.address, spec.width as usize, &mut bytes).is_err() { return false; }
         self.watch = Some(WatchReport { spec, images: self.images.clone(), reads: 0, writes: 0, accesses: Vec::new() });
@@ -152,7 +193,26 @@ impl ArmEngine for Arm32CpuEngine {
         report.images = self.images.clone();
         Some(report)
     }
+    fn guarded_copy_arm(&mut self, spec: GuardedCopySpec) -> bool {
+        if self.guarded_copy.is_some() || self.watch.is_some() { return false; }
+        self.guarded_copy_report = GuardedCopyReport { status: 3, pc: spec.pc, ..GuardedCopyReport::default() };
+        if spec.source == spec.destination || spec.guards.is_empty() || spec.guards.len() > 32
+            || !self.images.iter().any(|r| r.start <= spec.pc && spec.pc.checked_add(2).is_some_and(|end| end <= r.end))
+            || !self.copy_guards(&spec) || self.copy_values(&spec).is_none() { return false; }
+        self.guarded_copy_report.status = 1;
+        self.guarded_copy = Some(spec);
+        true
+    }
+    fn guarded_copy_cancel(&mut self) {
+        if self.guarded_copy.take().is_some() { self.guarded_copy_report.status = 4; }
+    }
+    fn guarded_copy_report(&self) -> GuardedCopyReport { self.guarded_copy_report }
     fn run(&mut self, end: u32, count: u32) -> Result<EngineRunResult> {
+        // Exiting the guarded game state cancels the one-shot request; it cannot
+        // accidentally arm a later round or a different minigame.
+        if self.guarded_copy.as_ref().is_some_and(|spec| !self.copy_guards(spec)) {
+            self.guarded_copy_cancel();
+        }
         if let Some(aot) = &mut self.aot {
             aot.poll_recompilations();
         }
@@ -185,7 +245,10 @@ impl ArmEngine for Arm32CpuEngine {
             let cpsr = self.cpu.reg_get(Mode::User, reg::CPSR);
             // The compiled backend accesses pages directly. Bypass it and the fast SVC
             // stub while observing, otherwise CPU memory accesses would be missed.
-            if self.watch.is_none() && lookup_entry && !interpret_one && cpsr & 0x0100_0000 == 0 {
+            // A compiled block could cross the hook PC without dispatching. Use
+            // the interpreter only while the one-shot is armed. No guest code is changed.
+            self.apply_guarded_copy(pc, cpsr);
+            if self.watch.is_none() && self.guarded_copy.is_none() && lookup_entry && !interpret_one && cpsr & 0x0100_0000 == 0 {
                 let key = RegionKey {
                     pc,
                     thumb: cpsr & 0x20 != 0,
@@ -736,6 +799,64 @@ mod tests {
     };
 
     use super::*;
+
+    fn guarded_copy_fixture() -> (Arm32CpuEngine, GuardedCopySpec) {
+        let mut engine = Arm32CpuEngine::new();
+        engine.mem_map(0x10000, PAGE_SIZE, MemoryPermission::ReadWrite);
+        engine.mem_write(0x10000, &[0x00, 0x20, 0x01, 0x20, 0x02, 0x20]).unwrap();
+        engine.record_image(0x10000, 6);
+        engine.mem_write(0x10100, &10u32.to_le_bytes()).unwrap();
+        engine.mem_write(0x10104, &2u32.to_le_bytes()).unwrap();
+        engine.mem_write(0x10108, &[2]).unwrap();
+        let spec = GuardedCopySpec {
+            pc: 0x10002, instruction: 0x2001, source: 0x10100,
+            destination: 0x10104, limit: 100, guards: vec![(0x10108, 1, 2)],
+        };
+        (engine, spec)
+    }
+
+    #[test]
+    fn guarded_copy_runs_once_at_exact_thumb_pc() {
+        let (mut engine, spec) = guarded_copy_fixture();
+        assert!(engine.guarded_copy_arm(spec));
+        assert_eq!(engine.copy_read(0x10104, 4), Some(2));
+        engine.reg_write(ArmRegister::PC, 0x10001);
+        engine.run(0x10002, 1).unwrap();
+        assert_eq!(engine.guarded_copy_report().status, 1);
+        assert_eq!(engine.copy_read(0x10104, 4), Some(2));
+        // The total may increase after arming. Use the final, live total.
+        engine.mem_write(0x10100, &12u32.to_le_bytes()).unwrap();
+        engine.run(0x10004, 1).unwrap();
+        let result = engine.guarded_copy_report();
+        assert_eq!((result.status, result.before, result.after, result.total), (2, 2, 12, 12));
+        assert_eq!(engine.copy_read(0x10104, 4), Some(12));
+        engine.mem_write(0x10104, &3u32.to_le_bytes()).unwrap();
+        engine.reg_write(ArmRegister::PC, 0x10003);
+        engine.run(0x10004, 1).unwrap();
+        assert_eq!(engine.copy_read(0x10104, 4), Some(3));
+    }
+
+    #[test]
+    fn guarded_copy_refuses_bad_opcode_and_cancels_on_state_exit() {
+        let (mut engine, mut spec) = guarded_copy_fixture();
+        spec.instruction = 0;
+        assert!(!engine.guarded_copy_arm(spec.clone()));
+        assert_eq!(engine.guarded_copy_report().status, 3);
+        spec.instruction = 0x2001;
+        assert!(engine.guarded_copy_arm(spec.clone()));
+        engine.mem_write(0x10108, &[4]).unwrap();
+        engine.reg_write(ArmRegister::PC, 0x10003);
+        engine.run(0x10004, 1).unwrap();
+        assert_eq!(engine.guarded_copy_report().status, 4);
+        assert_eq!(engine.copy_read(0x10104, 4), Some(2));
+        engine.mem_write(0x10108, &[2]).unwrap();
+        assert!(engine.guarded_copy_arm(spec));
+        engine.mem_write(0x10100, &0u32.to_le_bytes()).unwrap();
+        engine.reg_write(ArmRegister::PC, 0x10003);
+        engine.run(0x10004, 1).unwrap();
+        assert_eq!(engine.guarded_copy_report().status, 3);
+        assert_eq!(engine.copy_read(0x10104, 4), Some(2));
+    }
 
     #[test]
     fn memory_reads_wrap_at_the_last_guest_page() {

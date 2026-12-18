@@ -119,6 +119,7 @@ impl LcdPlatform {
 
 #[async_trait::async_trait]
 impl Platform for LcdPlatform {
+    fn offline_probe(&self) -> Option<&wie_backend::offline_probe::OfflineProbe> { self.inner.offline_probe() }
     fn font(&self) -> &Font {
         self.inner.font()
     }

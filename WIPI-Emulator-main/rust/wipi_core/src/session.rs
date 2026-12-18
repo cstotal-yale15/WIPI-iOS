@@ -55,6 +55,8 @@ const IDLE_TICK: Duration = Duration::from_micros(20);
 const IDLE_SLEEP: Duration = Duration::from_micros(500);
 
 struct Session {
+    tycoon3_package: bool,
+    offline_fallback_path: Option<PathBuf>,
     key_tx: Sender<KeyEvent>,
     cheat_tx: Sender<CheatJob>,
     stop: Arc<AtomicBool>,
@@ -257,8 +259,25 @@ fn with_cheats<R: Send + 'static>(job: impl FnOnce(&mut Cheats, Target) -> R + S
     reply_rx.recv().ok()
 }
 
+// Exact-package-only automatic transport; exporting never disables it.
+pub fn tycoon3_offline_probe(action: u32, _feature: u32, path: Option<PathBuf>) -> bool {
+    let mut guard = SESSION.lock().unwrap();
+    let Some(s) = guard.as_mut() else { return false; };
+    if !s.tycoon3_package { return false; }
+    match action {
+        4 => { s.offline_fallback_path = path; s.offline_fallback_path.is_some() }
+        2 => {
+            let Some(path) = path else { return false; };
+            let Some(report) = s.platform.offline_probe.report() else { return false; };
+            std::fs::write(path, report).is_ok()
+        }
+        _ => false,
+    }
+}
+
 /// 실행 중인 타이틀이 치트를 지원하는지 (KTF·LGT는 게스트 메모리, SK-VM·J2ME는 자바 힙)
 pub fn minigame_capture(stage: u32, path: PathBuf) -> bool {
+    if !SESSION.lock().unwrap().as_ref().is_some_and(|s| s.paused.load(Ordering::SeqCst)) { return false; }
     with_cheats(move |cheats, target| match target {
         Target::Memory(memory) => cheats.minigame.mark(memory, stage, &path).is_ok(),
         Target::Heap(_) => false,
@@ -276,6 +295,15 @@ pub fn guarded_patch(address: u32, width: usize, expected: u32, replacement: u32
         tracing::info!(target: "wipi_minigame", address, width, result, "guarded patch");
         result
     }).unwrap_or(false)
+}
+
+// Supply commands execute only on the paused guest's emulator thread.
+pub fn tycoon3_supply(action: u32) -> Option<[u32; 14]> {
+    if action > 2 || !SESSION.lock().unwrap().as_ref()?.paused.load(Ordering::SeqCst) { return None; }
+    with_cheats(move |_, target| match target {
+        Target::Memory(memory) => Some(crate::tycoon3::supply(memory, action)),
+        Target::Heap(_) => None,
+    }).flatten()
 }
 
 // The dedicated cheat screen is available only while the game is paused.
@@ -403,9 +431,36 @@ pub fn start(
         if let Some(thread) = stale.thread.take() {
             let _ = thread.join();
         }
+        save_offline_fallback(&stale);
     }
 
+    // Secondary native identity check, in addition to the SHA-256-gated Swift menu.
+    let tycoon3_package = game_data.len() == 789338 && game_data.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)) == 0xb3f1ecef478f407a;
+    let mail_path = tycoon3_package.then(|| data_dir.join("private").join("tycoon3_offline_mail_v1.bin"));
     let platform = Arc::new(MobilePlatform::new(data_dir, crate::SCREEN_WIDTH, crate::SCREEN_HEIGHT, soundfont_path));
+    if let Some(path) = mail_path {
+        let initial = match std::fs::read(&path) {
+            Ok(bytes) => bytes.try_into().ok(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(wie_backend::offline_probe::EMPTY_MAIL_STATE),
+            Err(e) => { tracing::warn!("offline mailbox read failed: {}", e); None }
+        };
+        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64).unwrap_or(1);
+        platform.offline_probe.arm_persistent(seed, initial, move |bytes| {
+            use std::io::Write;
+            let result = (|| -> std::io::Result<()> {
+                let parent = path.parent().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "mail path"))?;
+                std::fs::create_dir_all(parent)?;
+                let tmp = path.with_extension("tmp");
+                let mut file = std::fs::File::create(&tmp)?;
+                file.write_all(&bytes)?;
+                file.sync_all()?;
+                drop(file);
+                std::fs::rename(&tmp, &path)
+            })();
+            if let Err(e) = result { tracing::warn!("offline mailbox write failed: {}", e); false } else { true }
+        });
+    }
     let (key_tx, key_rx) = channel();
     let (cheat_tx, cheat_rx) = channel();
     let stop = Arc::new(AtomicBool::new(false));
@@ -422,6 +477,8 @@ pub fn start(
     };
 
     *session = Some(Session {
+        tycoon3_package,
+        offline_fallback_path: None,
         key_tx,
         cheat_tx,
         stop,
@@ -531,6 +588,21 @@ pub fn take_error() -> Option<SessionError> {
     session.as_ref().and_then(|s| s.error.lock().unwrap().take())
 }
 
+// Preserve an unfinished private capture on ordinary exit or a caught core error.
+// A hard process crash cannot be recovered by this fallback.
+fn save_offline_fallback(s: &Session) {
+    if let Some(path) = s.offline_fallback_path.as_ref() {
+        s.platform.offline_probe.stop();
+        if let Some(report) = s.platform.offline_probe.report() {
+            let temp = path.with_extension("partial");
+            if let Err(e) = std::fs::write(&temp, report).and_then(|_| std::fs::rename(&temp, path)) {
+                tracing::warn!("offline probe fallback save failed: {e}");
+                let _ = std::fs::remove_file(&temp);
+            }
+        }
+    }
+}
+
 /// 에뮬레이터 스레드를 정지하고 세션을 정리한다.
 pub fn stop() {
     let mut session = SESSION.lock().unwrap();
@@ -539,5 +611,6 @@ pub fn stop() {
         if let Some(thread) = session.thread.take() {
             let _ = thread.join();
         }
+        save_offline_fallback(&session);
     }
 }

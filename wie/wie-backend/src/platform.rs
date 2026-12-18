@@ -4,6 +4,8 @@ use crate::{audio_sink::AudioSink, canvas::Font, database::DatabaseRepository, s
 
 #[async_trait::async_trait]
 pub trait Platform: Send + Sync {
+    /// Optional local-only request discovery; absent on other hosts.
+    fn offline_probe(&self) -> Option<&crate::offline_probe::OfflineProbe> { None }
     fn font(&self) -> &Font;
     fn screen(&self) -> &dyn Screen;
     fn now(&self) -> Instant;
